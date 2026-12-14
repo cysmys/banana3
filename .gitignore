@@ -1,0 +1,23 @@
+# Local API credentials and user settings
+/config.json
+/.env
+/.env.*
+
+# Generated images and local history (can become very large)
+/outputs/
+
+# Python bytecode and local test caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments and editor/OS files
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
