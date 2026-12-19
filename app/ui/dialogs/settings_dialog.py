@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
-"""API 设置弹窗：支持连接测试、模型拉取与业务 Key 额度查询。"""
+"""设置窗口：支持基础 API 配置与密码保护的高级参数。"""
 
+import hashlib
+import hmac
 from typing import List
 
 from PySide6.QtCore import QThread, Qt, Signal
@@ -9,12 +11,15 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,9 +27,10 @@ from PySide6.QtWidgets import (
 from app.api.client import NanoBananaClient, pick_recommended_vision_model
 from app.core.config_manager import normalize_base_url
 from app.core.models import AppConfig, MaskSendStrategy
+from app.core.quota import USD_TO_CNY_RATE, estimate_cny, format_raw_quota
 from app.ui.theme import PALETTE
 
-_QUOTA_PER_USD = 500_000
+_ADVANCED_PASSWORD_SHA256 = "cca8657c93c98bd08d36e30623b7a2d79200c2e31145386901233c0362d57782"
 
 
 class _TestConnThread(QThread):
@@ -48,7 +54,7 @@ class _TestConnThread(QThread):
 class _UsageQueryThread(QThread):
     """后台查询业务 API Key 额度。"""
 
-    finished_signal = Signal(bool, str, object)
+    finished_signal = Signal(bool, str, object, object)
 
     def __init__(self, temp_config: AppConfig) -> None:
         super().__init__()
@@ -56,10 +62,17 @@ class _UsageQueryThread(QThread):
 
     def run(self) -> None:
         try:
-            data = NanoBananaClient(self._temp_config).get_token_usage()
-            self.finished_signal.emit(True, "", data)
+            client = NanoBananaClient(self._temp_config)
+            data = client.get_token_usage()
+            try:
+                conversion_info = client.get_quota_conversion_info()
+                conversion_error = ""
+            except Exception as exc:
+                conversion_info = None
+                conversion_error = str(exc)
+            self.finished_signal.emit(True, conversion_error, data, conversion_info)
         except Exception as exc:
-            self.finished_signal.emit(False, str(exc), {})
+            self.finished_signal.emit(False, str(exc), {}, None)
 
 
 class SettingsDialog(QDialog):
@@ -67,7 +80,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("API 与修图设置 - Nano Banana 3")
+        self.setWindowTitle("设置")
         self.setMinimumWidth(520)
         self.setModal(True)
 
@@ -81,13 +94,20 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(14)
 
-        title = QLabel("OpenAI 兼容接口配置")
-        title.setStyleSheet("font-size: 15px; font-weight: 700;")
-        root.addWidget(title)
+        self.title_label = QLabel("基础设置")
+        self.title_label.setStyleSheet("font-size: 15px; font-weight: 700;")
+        root.addWidget(self.title_label)
 
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.pages = QStackedWidget()
+        self.basic_page = QWidget()
+        self.advanced_page = QWidget()
+        self.basic_layout = QVBoxLayout(self.basic_page)
+        self.basic_layout.setContentsMargins(0, 0, 0, 0)
+        self.advanced_layout = QVBoxLayout(self.advanced_page)
+        self.advanced_layout.setContentsMargins(0, 0, 0, 0)
+        self.basic_form = self._make_form()
+        self.advanced_form = self._make_form()
+        form = self.advanced_form
 
         # Base URL 输入与实时标准化预览
         url_box = QVBoxLayout()
@@ -101,6 +121,7 @@ class SettingsDialog(QDialog):
         url_box.addWidget(self.lbl_url_preview)
         form.addRow("Base URL：", url_box)
 
+        form = self.basic_form
         # API Key 输入与显示切换
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
@@ -126,6 +147,15 @@ class SettingsDialog(QDialog):
         usage_row.addWidget(self.lbl_usage, 1)
         form.addRow("Token 额度：", usage_row)
 
+        self.spin_quota_warning_threshold = QDoubleSpinBox()
+        self.spin_quota_warning_threshold.setRange(0, 1_000_000)
+        self.spin_quota_warning_threshold.setDecimals(2)
+        self.spin_quota_warning_threshold.setSuffix(" 元")
+        self.spin_quota_warning_threshold.setValue(config.quota_warning_threshold_cny)
+        self.spin_quota_warning_threshold.setToolTip("启动时额度低于此人民币估算值时提醒；设为 0 可关闭提醒。")
+        form.addRow("低额度提醒阈值：", self.spin_quota_warning_threshold)
+
+        form = self.advanced_form
         # 模型选择（可下拉 + 手动输入）
         model_row = QHBoxLayout()
         model_row.setSpacing(6)
@@ -145,6 +175,7 @@ class SettingsDialog(QDialog):
         model_row.addWidget(self.btn_test)
         form.addRow("生图/修图模型：", model_row)
 
+        form = self.advanced_form
         # 智能分析专用视觉模型（工具 2）
         vision_box = QVBoxLayout()
         vision_box.setSpacing(4)
@@ -196,7 +227,18 @@ class SettingsDialog(QDialog):
         self.chk_extra_params.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 12px;")
         form.addRow("", self.chk_extra_params)
 
-        root.addLayout(form)
+        self.basic_layout.addLayout(self.basic_form)
+        self.btn_advanced = QPushButton("高级设置（需密码）")
+        self.btn_advanced.clicked.connect(self._open_advanced_settings)
+        self.basic_layout.addWidget(self.btn_advanced, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.advanced_layout.addLayout(self.advanced_form)
+        self.btn_back_to_basic = QPushButton("返回基础设置")
+        self.btn_back_to_basic.clicked.connect(self._return_to_basic_settings)
+        self.advanced_layout.addWidget(self.btn_back_to_basic, 0, Qt.AlignmentFlag.AlignLeft)
+        self.pages.addWidget(self.basic_page)
+        self.pages.addWidget(self.advanced_page)
+        root.addWidget(self.pages)
 
         # 连接测试反馈标签
         self.lbl_status = QLabel("提示：修改配置后点击“保存配置”立即生效，参数自动保存到 config.json。")
@@ -220,6 +262,37 @@ class SettingsDialog(QDialog):
         root.addLayout(btn_row)
 
         self._update_url_preview(self.edit_base_url.text())
+
+    @staticmethod
+    def _make_form() -> QFormLayout:
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return form
+
+    def _open_advanced_settings(self) -> None:
+        password, accepted = QInputDialog.getText(
+            self,
+            "验证高级设置",
+            "请输入高级设置密码：",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return
+        digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(digest, _ADVANCED_PASSWORD_SHA256):
+            self.lbl_status.setText("密码错误，无法进入高级设置。")
+            self.lbl_status.setStyleSheet(
+                f"background-color: {PALETTE['bg_elevated']}; border: 1px solid {PALETTE['border']}; "
+                f"border-radius: 8px; padding: 8px 10px; color: {PALETTE['danger']}; font-size: 12px;"
+            )
+            return
+        self.title_label.setText("高级设置")
+        self.pages.setCurrentWidget(self.advanced_page)
+
+    def _return_to_basic_settings(self) -> None:
+        self.title_label.setText("基础设置")
+        self.pages.setCurrentWidget(self.basic_page)
 
     def _update_url_preview(self, text: str) -> None:
         normalized = normalize_base_url(text)
@@ -251,6 +324,7 @@ class SettingsDialog(QDialog):
             mask_strategy=str(self.combo_mask_strategy.currentData()),
             send_extra_params=self.chk_extra_params.isChecked(),
             outputs_dir=self._initial_config.outputs_dir,
+            quota_warning_threshold_cny=self.spin_quota_warning_threshold.value(),
         )
 
     def _on_test_connection(self) -> None:
@@ -286,7 +360,13 @@ class SettingsDialog(QDialog):
         self._usage_thread.finished.connect(self._on_background_thread_stopped)
         self._usage_thread.start()
 
-    def _on_usage_query_finished(self, ok: bool, message: str, data: object) -> None:
+    def _on_usage_query_finished(
+        self,
+        ok: bool,
+        message: str,
+        data: object,
+        conversion_info: object,
+    ) -> None:
         self.btn_query_usage.setEnabled(True)
         self.btn_query_usage.setText("查询额度")
         if not ok or not isinstance(data, dict):
@@ -294,50 +374,42 @@ class SettingsDialog(QDialog):
             self.lbl_usage.setStyleSheet(f"color: {PALETTE['danger']}; font-size: 11px;")
             return
 
-        def fmt(value: object) -> str:
-            try:
-                number = float(value)
-                return f"{int(number):,}" if number.is_integer() else f"{number:,.2f}"
-            except (TypeError, ValueError):
-                return str(value if value is not None else "-")
-
-        def fmt_usd(value: object) -> str:
-            try:
-                amount = float(value) / _QUOTA_PER_USD
-                return f"${amount:,.2f}"
-            except (TypeError, ValueError):
-                return "-"
-
         used_raw = data.get("total_used")
         granted_raw = data.get("total_granted")
         available_raw = data.get("total_available")
         if available_raw is None:
             available_raw = data.get("remain_quota")
-        used = fmt_usd(used_raw) if used_raw is not None else None
-        granted = fmt_usd(granted_raw) if granted_raw is not None else None
-        available = fmt_usd(available_raw) if available_raw is not None else None
-        unlimited = bool(data.get("unlimited_quota", False))
+        used = format_raw_quota(used_raw) if used_raw is not None else None
+        granted = format_raw_quota(granted_raw) if granted_raw is not None else None
+        available = format_raw_quota(available_raw) if available_raw is not None else None
+        unlimited = data.get("unlimited_quota") is True
+        conversion_info = conversion_info if isinstance(conversion_info, dict) else None
+        available_cny = estimate_cny(available_raw, conversion_info)
+        used_cny = estimate_cny(used_raw, conversion_info)
+        granted_cny = estimate_cny(granted_raw, conversion_info)
         name = str(data.get("name", "")).strip()
         prefix = f"{name} · " if name else ""
         if unlimited:
             text = f"{prefix}无限额度"
-            if used is not None:
-                text += f" · 已用 {used}"
             text += " · 可用不限"
-        elif granted is not None and available is not None:
-            text = f"{prefix}可用 {available} / 总额 {granted}"
-            if used is not None:
-                text += f" · 已用 {used}"
-        elif available is not None:
-            text = f"{prefix}剩余 {available}"
+        elif available_cny is not None:
+            text = f"{prefix}剩余额度：¥{available_cny:,.2f}"
+            if granted_cny is not None:
+                text += f" / 总额 ¥{granted_cny:,.2f}"
+            if used_cny is not None:
+                text += f" · 已用 ¥{used_cny:,.2f}"
+        elif available_raw is not None:
+            text = f"{prefix}剩余额度金额暂不可估算"
         else:
             text = f"{prefix}额度数据不完整"
+        if not unlimited and available_cny is None and available_raw is not None:
+            text += "（服务端换算参数不可用）"
         self.lbl_usage.setText(text)
         self.lbl_usage.setToolTip(
-            f"额度换算：{_QUOTA_PER_USD:,} 点 = $1.00\n"
-            f"总额度：{granted or '-'}（原始值 {fmt(granted_raw) if granted_raw is not None else '-'}）\n"
-            f"已用：{used or '-'}（原始值 {fmt(used_raw) if used_raw is not None else '-'}）\n"
-            f"可用：{available or '-'}（原始值 {fmt(available_raw) if available_raw is not None else '-'}）\n"
+            f"额度原始点数：总额 {granted or '-'}，已用 {used or '-'}，可用 {available or '-'}\n"
+            f"换算：额度点数 ÷ quota_per_unit，再 × {USD_TO_CNY_RATE}，估算人民币\n"
+            f"quota_per_unit：{conversion_info.get('quota_per_unit', '未知') if conversion_info else '未知'} 点/美元\n"
+            f"换算接口信息：{message or '读取成功'}\n"
             f"额度限制：{'启用' if data.get('model_limits_enabled') else '未启用'}\n"
             f"模型额度：{data.get('model_limits', {})}"
         )

@@ -315,9 +315,6 @@ def make_icon(name: str, color: str = "#E6EDF3", size: int = 20) -> QIcon:
         p.drawArc(QRectF(5 * u, 7 * u, 13 * u, 11 * u), 0, 180 * 16)
         p.drawLine(QPointF(18 * u, 12 * u), QPointF(18 * u, 7 * u))
         p.drawLine(QPointF(18 * u, 12 * u), QPointF(13 * u, 12 * u))
-    elif name == "compare":
-        p.drawRoundedRect(QRectF(4 * u, 5 * u, 16 * u, 14 * u), 2 * u, 2 * u)
-        p.drawLine(QPointF(12 * u, 3 * u), QPointF(12 * u, 21 * u))
     elif name == "export":
         p.drawLine(QPointF(12 * u, 4 * u), QPointF(12 * u, 15 * u))
         p.drawLine(QPointF(8 * u, 11 * u), QPointF(12 * u, 15 * u))

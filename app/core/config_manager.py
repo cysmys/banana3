@@ -2,6 +2,7 @@
 """配置文件读写与 API URL 标准化管理。"""
 
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 from typing import List
@@ -86,6 +87,13 @@ class ConfigManager:
 
             send_extra_params = bool(data.get("send_extra_params", False))
             outputs_dir = str(data.get("outputs_dir", "outputs")).strip() or "outputs"
+            try:
+                quota_warning_threshold_cny = float(data.get("quota_warning_threshold_cny", 20.0))
+                if not math.isfinite(quota_warning_threshold_cny) or quota_warning_threshold_cny < 0:
+                    quota_warning_threshold_cny = 20.0
+                quota_warning_threshold_cny = min(quota_warning_threshold_cny, 1_000_000.0)
+            except (TypeError, ValueError):
+                quota_warning_threshold_cny = 20.0
 
             self._config = AppConfig(
                 base_url=base_url,
@@ -97,6 +105,7 @@ class ConfigManager:
                 mask_strategy=strategy,
                 send_extra_params=send_extra_params,
                 outputs_dir=outputs_dir,
+                quota_warning_threshold_cny=quota_warning_threshold_cny,
             )
         except Exception:
             self._config = AppConfig()
@@ -106,6 +115,14 @@ class ConfigManager:
         """标准化并保存配置到磁盘。"""
         if config is not None:
             self._config = config
+        threshold = self._config.quota_warning_threshold_cny
+        try:
+            threshold = float(threshold)
+        except (TypeError, ValueError):
+            threshold = 20.0
+        if not math.isfinite(threshold) or threshold < 0:
+            threshold = 20.0
+        self._config.quota_warning_threshold_cny = min(threshold, 1_000_000.0)
         self._config.base_url = normalize_base_url(self._config.base_url)
         self._config.api_key = self._config.api_key.strip()
         self._config.model = self._config.model.strip() or "gemini-nano-banana-3"

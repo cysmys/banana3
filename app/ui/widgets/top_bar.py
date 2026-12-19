@@ -8,17 +8,17 @@ from app.ui.theme import PALETTE, make_icon
 
 
 class TopBar(QWidget):
-    """顶部工具栏：左侧文件操作，中央状态胶囊，右侧撤销/重做/对比/导出/设置。"""
+    """顶部工具栏：左侧文件操作，中央状态胶囊，右侧撤销/重做/导出/设置。"""
 
     new_canvas_clicked = Signal()
     open_image_clicked = Signal()
     clear_canvas_clicked = Signal()
     undo_clicked = Signal()
     redo_clicked = Signal()
-    compare_pressed = Signal()
-    compare_released = Signal()
     export_clicked = Signal()
     settings_clicked = Signal()
+    quota_clicked = Signal()
+    usage_log_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -32,7 +32,7 @@ class TopBar(QWidget):
         # 品牌标识
         brand_icon = QLabel()
         brand_icon.setPixmap(make_icon("logo", PALETTE["accent"], 22).pixmap(22, 22))
-        brand_title = QLabel("Nano Banana 3")
+        brand_title = QLabel("AI效果图快速生成器")
         brand_title.setStyleSheet(
             f"font-size: 14px; font-weight: 700; color: {PALETTE['text_primary']}; letter-spacing: 0.4px;"
         )
@@ -57,18 +57,26 @@ class TopBar(QWidget):
         layout.addStretch(1)
 
         # 中央状态指示胶囊
-        self.status_pill = QLabel("文生图就绪 · 暂无底图")
-        self.status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_pill = QPushButton("")
+        self.status_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_pill.clicked.connect(self.quota_clicked)
         self.status_pill.setStyleSheet(
             f"""
-            background-color: {PALETTE['bg_elevated']};
-            color: {PALETTE['text_secondary']};
-            border: 1px solid {PALETTE['border']};
-            border-radius: 13px;
-            padding: 4px 14px;
-            font-size: 12px;
+            QPushButton {{
+                background-color: {PALETTE['bg_elevated']};
+                color: {PALETTE['text_secondary']};
+                border: 1px solid {PALETTE['border']};
+                border-radius: 13px;
+                padding: 4px 14px;
+                font-size: 12px;
+                text-align: center;
+            }}
+            QPushButton:hover {{ border-color: {PALETTE['accent']}; color: {PALETTE['accent']}; }}
             """
         )
+        self.status_pill.setToolTip("点击查看 API Token 额度详情")
+        self._state_status_text = ""
+        self._quota_status_text = "额度：查询中…"
         layout.addWidget(self.status_pill)
 
         layout.addStretch(1)
@@ -79,46 +87,28 @@ class TopBar(QWidget):
         self.btn_undo.setEnabled(False)
         self.btn_redo.setEnabled(False)
 
-        self.btn_compare = QPushButton("按住对比原图")
-        self.btn_compare.setIcon(make_icon("compare", PALETTE["accent"], 16))
-        self.btn_compare.setToolTip("鼠标按住不放可对比修改前的初始原图")
-        self.btn_compare.setEnabled(False)
-        self.btn_compare.setStyleSheet(
-            f"""
-            QPushButton {{
-                background-color: {PALETTE['bg_elevated']};
-                border: 1px solid {PALETTE['border']};
-                border-radius: 9px;
-                padding: 5px 11px;
-                font-size: 12px;
-            }}
-            QPushButton:hover:enabled {{
-                border-color: {PALETTE['accent']};
-                color: {PALETTE['accent']};
-            }}
-            """
-        )
-
         self.btn_export = QPushButton("导出")
         self.btn_export.setIcon(make_icon("export", PALETTE["text_primary"], 16))
         self.btn_export.setToolTip("将当前画布图片另存为本地文件 (Ctrl+S)")
         self.btn_export.setEnabled(False)
 
-        self.btn_settings = QPushButton("API 设置")
+        self.btn_settings = QPushButton("设置")
         self.btn_settings.setIcon(make_icon("settings", PALETTE["text_primary"], 16))
         self.btn_settings.setToolTip("配置 Base URL、API Key 与模型参数")
 
+        self.btn_usage_log = QPushButton("使用日志")
+        self.btn_usage_log.setToolTip("查询图片生成和编辑的使用记录")
+
         self.btn_undo.clicked.connect(self.undo_clicked)
         self.btn_redo.clicked.connect(self.redo_clicked)
-        self.btn_compare.pressed.connect(self.compare_pressed)
-        self.btn_compare.released.connect(self.compare_released)
         self.btn_export.clicked.connect(self.export_clicked)
         self.btn_settings.clicked.connect(self.settings_clicked)
+        self.btn_usage_log.clicked.connect(self.usage_log_clicked)
 
         layout.addWidget(self.btn_undo)
         layout.addWidget(self.btn_redo)
-        layout.addWidget(self.btn_compare)
         layout.addWidget(self.btn_export)
+        layout.addWidget(self.btn_usage_log)
         layout.addWidget(self.btn_settings)
 
     def _make_ghost_btn(self, text: str, icon_name: str, tooltip: str) -> QPushButton:
@@ -133,13 +123,23 @@ class TopBar(QWidget):
         has_image: bool,
         can_undo: bool,
         can_redo: bool,
-        can_compare: bool,
         status_text: str,
     ) -> None:
         """同步顶部栏按钮启用状态与中央状态指示文案。"""
         self.btn_clear.setEnabled(has_image)
         self.btn_export.setEnabled(has_image)
-        self.btn_compare.setEnabled(can_compare)
         self.btn_undo.setEnabled(can_undo)
         self.btn_redo.setEnabled(can_redo)
-        self.status_pill.setText(status_text)
+        self._state_status_text = status_text
+        self._render_status_text()
+
+    def set_quota_status(self, text: str, tooltip: str | None = None) -> None:
+        self._quota_status_text = text
+        if tooltip:
+            self.status_pill.setToolTip(tooltip)
+        self._render_status_text()
+
+    def _render_status_text(self) -> None:
+        parts = [part for part in (self._state_status_text, self._quota_status_text) if part]
+        self.status_pill.setText("  ·  ".join(parts))
+        self.status_pill.setVisible(bool(parts))

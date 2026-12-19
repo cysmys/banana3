@@ -46,6 +46,7 @@ class AppConfig:
     mask_strategy: str = MaskSendStrategy.DUAL_GUIDED.value
     send_extra_params: bool = False
     outputs_dir: str = "outputs"
+    quota_warning_threshold_cny: float = 20.0
 
 
 @dataclass

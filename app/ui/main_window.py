@@ -2,27 +2,32 @@
 """Nano Banana 3 主工作台窗口：串联画布、工具栏、控制台、历史记录与异步 API 任务调度。"""
 
 import os
+import json
 import subprocess
 import sys
 import threading
 import tempfile
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
 from PIL import Image, ImageOps
 from PySide6.QtCore import QEvent, QPoint, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QImage, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -33,11 +38,20 @@ from app.canvas.interactive_canvas import InteractiveCanvas
 from app.core.config_manager import ConfigManager
 from app.core.history_manager import CanvasSnapshot, SessionHistoryManager, UndoRedoStack
 from app.core.models import AppConfig, BBoxItem, CanvasTool, EditMode, GenerateParams, HistoryEntry, SpatialAnnotation
+from app.core.quota import (
+    USD_TO_CNY_RATE,
+    estimate_balance_cost_cny,
+    estimate_cny,
+    format_raw_quota,
+    parse_finite_decimal,
+)
+from app.core.usage_log import UsageLogStore, aggregate_response_usage, operation_type_for_mode, provider_origin
 from app.ui.dialogs.new_canvas_dialog import NewCanvasDialog
 from app.ui.dialogs.settings_dialog import SettingsDialog
 from app.ui.dialogs.style_picker_dialog import PROMPT_STYLE_DIR, StylePickerDialog
 from app.ui.dialogs.camera_angle_dialog import CameraAngleDialog
 from app.ui.dialogs.image_crop_dialog import ImageCropDialog
+from app.ui.dialogs.usage_log_dialog import UsageLogDialog
 from app.ui.theme import PALETTE, make_icon
 from app.ui.widgets.bottom_console import BottomConsole
 from app.ui.widgets.history_panel import HistoryPanel
@@ -53,6 +67,7 @@ class ApiTaskWorker(QThread):
 
     analyze_succeeded = Signal(list)       # List[BBoxItem]
     generate_succeeded = Signal(list, object)  # List[QImage], GenerateParams
+    operation_record = Signal(object)
     task_failed = Signal(str)
     status_updated = Signal(str)
 
@@ -65,6 +80,8 @@ class ApiTaskWorker(QThread):
         bboxes: Optional[List[BBoxItem]] = None,
         params: Optional[GenerateParams] = None,
         annotations: Optional[List[SpatialAnnotation]] = None,
+        operation_id: str | None = None,
+        quota_conversion_info: dict | None = None,
     ) -> None:
         super().__init__()
         self.client = client
@@ -78,6 +95,13 @@ class ApiTaskWorker(QThread):
         self.params = params
         self.annotations = list(annotations or [])
         self.cancel_event = threading.Event()
+        self.operation_id = operation_id or uuid.uuid4().hex
+        self.quota_conversion_info = quota_conversion_info
+        self._duration_seconds: float | None = None
+        self._estimated_cost_cny = None
+        self._completed_at_utc: str | None = None
+        self._response_usage_events: list[dict] = []
+        self._response_usage_lock = threading.Lock()
 
     def request_cancel(self) -> None:
         self.cancel_event.set()
@@ -103,13 +127,105 @@ class ApiTaskWorker(QThread):
                     cancel_event=self.cancel_event,
                     progress_cb=lambda msg: self.status_updated.emit(msg),
                 )
+                if isinstance(self.client, NanoBananaClient):
+                    generation_kwargs["usage_callback"] = self._capture_response_usage
                 # 保留轻量 mock/旧版客户端的兼容性；无标注时无需传新参数。
                 if self.annotations:
                     generation_kwargs["annotations"] = self.annotations
-                images = self.client.generate_or_edit(**generation_kwargs)
-                self.generate_succeeded.emit(images, self.params)
+                balance_before = self._query_balance_for_log()
+                started = time.perf_counter()
+                images = None
+                generation_error = None
+                try:
+                    images = self.client.generate_or_edit(**generation_kwargs)
+                except Exception as exc:
+                    generation_error = exc
+                self._duration_seconds = time.perf_counter() - started
+                self._completed_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                if generation_error is None:
+                    self.generate_succeeded.emit(images, self.params)
+                else:
+                    self.task_failed.emit(str(generation_error))
+
+                balance_after = self._query_balance_for_log()
+                if balance_before is not None and balance_after is not None:
+                    conversion = self.quota_conversion_info
+                    if not conversion and isinstance(self.client, NanoBananaClient):
+                        try:
+                            conversion = self.client.get_quota_conversion_info(timeout_seconds=4.0)
+                        except Exception:
+                            conversion = None
+                    self._estimated_cost_cny = estimate_balance_cost_cny(balance_before, balance_after, conversion)
+                self._emit_operation_record(bool(images) and generation_error is None, len(images) if images else None)
         except Exception as exc:
+            if self.task_kind == "generate":
+                self._emit_operation_record(False, None)
             self.task_failed.emit(str(exc))
+
+    def _capture_response_usage(self, event: dict) -> None:
+        with self._response_usage_lock:
+            self._response_usage_events.append(event)
+
+    def _query_balance_for_log(self) -> dict | None:
+        if not isinstance(self.client, NanoBananaClient):
+            return None
+        try:
+            return self.client.get_token_usage(timeout_seconds=4.0)
+        except Exception:
+            return None
+
+    def _emit_operation_record(self, succeeded: bool, image_count: int | None) -> None:
+        if self.params is None:
+            return
+        with self._response_usage_lock:
+            events = list(self._response_usage_events)
+        aggregate = aggregate_response_usage(events)
+        record = {
+            "operation_id": self.operation_id,
+            "completed_at_utc": self._completed_at_utc or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "operation_type": operation_type_for_mode(self.params.mode.value),
+            "image_count": image_count,
+            "succeeded": succeeded,
+            "provider_origin": provider_origin(
+                getattr(getattr(self.client, "config", getattr(self.client, "cfg", None)), "base_url", "")
+            ),
+            "api_quota_consumed": aggregate["api_quota_consumed"],
+            "api_quota_unit": aggregate["api_quota_unit"],
+            "api_quota_currency": aggregate["api_quota_currency"],
+            "actual_cost": aggregate["actual_cost"],
+            "actual_cost_currency": aggregate["actual_cost_currency"],
+            "actual_cost_cny": aggregate["actual_cost_cny"],
+            "duration_seconds": self._duration_seconds,
+            "estimated_cost_cny": format(self._estimated_cost_cny, "f") if self._estimated_cost_cny is not None else None,
+            "request_ids_json": json.dumps(aggregate["request_ids"], ensure_ascii=False),
+            "response_usage_json": aggregate["response_usage_json"],
+        }
+        self.operation_record.emit(record)
+
+
+class QuotaQueryWorker(QThread):
+    """后台读取 Token 原始额度和服务端公布的换算参数。"""
+
+    finished_signal = Signal(bool, str, object, object)
+
+    def __init__(self, config: AppConfig) -> None:
+        super().__init__()
+        self.config = config
+
+    def run(self) -> None:
+        try:
+            client = NanoBananaClient(self.config)
+            usage = client.get_token_usage()
+        except Exception as exc:
+            self.finished_signal.emit(False, str(exc), {}, None)
+            return
+        try:
+            conversion_info = client.get_quota_conversion_info()
+            conversion_error = ""
+        except Exception as exc:
+            conversion_info = None
+            conversion_error = str(exc)
+        self.finished_signal.emit(True, conversion_error, usage, conversion_info)
 
 
 class CanvasViewportContainer(QWidget):
@@ -247,7 +363,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._cleanup_annotation_reference_temp_dir()
-        self.setWindowTitle("Nano Banana 3 - AI 生图与交互式修图工作台")
+        self.setWindowTitle("AI效果图快速生成器")
         self.setWindowIcon(make_icon("logo", PALETTE["accent"], 32))
         self.resize(1380, 880)
         self.setMinimumSize(1024, 680)
@@ -255,6 +371,13 @@ class MainWindow(QMainWindow):
         self.config_manager = config_manager or ConfigManager("config.json")
         self.client_factory = client_factory or (lambda cfg: NanoBananaClient(cfg))
         self.session_history = SessionHistoryManager(self.config_manager.config.outputs_dir)
+        self.usage_log_store: UsageLogStore | None = None
+        self._usage_log_init_error = ""
+        log_dir = self.config_manager.config_path.resolve().parent / "outputs"
+        try:
+            self.usage_log_store = UsageLogStore(log_dir / "usage_logs.sqlite3")
+        except Exception as exc:
+            self._usage_log_init_error = str(exc)
         self.undo_stack = UndoRedoStack(max_steps=40)
 
         self._edit_mode: EditMode = EditMode.TEXT_TO_IMAGE
@@ -268,15 +391,23 @@ class MainWindow(QMainWindow):
         self._camera_view_angle = 0
         self._deferred_annotation_reference_cleanup: set[str] = set()
         self._annotation_reference_path = ""
+        self._quota_worker: QuotaQueryWorker | None = None
+        self._quota_data: dict | None = None
+        self._quota_conversion_info: dict | None = None
+        self._quota_error = ""
+        self._quota_conversion_error = ""
+        self._quota_startup_check_done = False
 
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._hide_toast)
 
         self._build_ui()
+        self._build_quota_warning_popup()
         self._install_image_drop_targets()
         self._bind_signals()
         self._bind_shortcuts()
+        QTimer.singleShot(0, self._start_quota_query)
 
         # 初始化历史基线状态与历史栏
         self.undo_stack.reset(self._capture_snapshot("初始空白画布"))
@@ -311,6 +442,54 @@ class MainWindow(QMainWindow):
         body.addWidget(self.viewport_container, 1)
         body.addWidget(self.history_panel, 0)
         root.addLayout(body, 1)
+
+    def _build_quota_warning_popup(self) -> None:
+        self._quota_warning_popup = QFrame(
+            self,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self._quota_warning_popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._quota_warning_popup.setStyleSheet(
+            f"QFrame {{ background: {PALETTE['bg_elevated']}; border: 1px solid {PALETTE['accent']}; "
+            f"border-radius: 10px; }}"
+            f"QLabel {{ color: {PALETTE['text_primary']}; border: none; padding: 8px 10px; font-size: 12px; }}"
+            f"QToolButton {{ color: {PALETTE['text_secondary']}; border: none; font-size: 16px; padding: 4px; }}"
+            f"QToolButton:hover {{ color: {PALETTE['text_primary']}; }}"
+        )
+        popup_layout = QHBoxLayout(self._quota_warning_popup)
+        popup_layout.setContentsMargins(4, 2, 6, 2)
+        popup_layout.setSpacing(4)
+        self._quota_warning_label = QLabel()
+        self._quota_warning_label.setWordWrap(True)
+        self._quota_warning_label.setMaximumWidth(460)
+        close_button = QToolButton()
+        close_button.setText("×")
+        close_button.setToolTip("关闭额度提醒")
+        close_button.clicked.connect(self._hide_quota_warning_popup)
+        popup_layout.addWidget(self._quota_warning_label, 1)
+        popup_layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignTop)
+        self._quota_warning_timer = QTimer(self)
+        self._quota_warning_timer.setSingleShot(True)
+        self._quota_warning_timer.timeout.connect(self._hide_quota_warning_popup)
+
+    def _show_quota_warning_popup(self, remaining_cny, threshold_cny) -> None:
+        self._quota_warning_label.setText(
+            f"剩余额度约 ¥{remaining_cny:,.2f}，低于提醒阈值 ¥{threshold_cny:,.2f}。"
+        )
+        self._quota_warning_popup.adjustSize()
+        anchor = self.top_bar.mapToGlobal(
+            QPoint((self.top_bar.width() - self._quota_warning_popup.width()) // 2, self.top_bar.height() + 8)
+        )
+        self._quota_warning_popup.move(anchor)
+        self._quota_warning_popup.show()
+        self._quota_warning_popup.raise_()
+        self._quota_warning_timer.start(10_000)
+
+    def _hide_quota_warning_popup(self) -> None:
+        self._quota_warning_timer.stop()
+        self._quota_warning_popup.hide()
 
     def _install_image_drop_targets(self) -> None:
         """让整个工作区及其覆盖控件都能接收本地图片拖放。"""
@@ -355,10 +534,10 @@ class MainWindow(QMainWindow):
         self.top_bar.clear_canvas_clicked.connect(self.on_clear_canvas)
         self.top_bar.undo_clicked.connect(self.on_undo)
         self.top_bar.redo_clicked.connect(self.on_redo)
-        self.top_bar.compare_pressed.connect(lambda: self.canvas.set_compare_original(True))
-        self.top_bar.compare_released.connect(lambda: self.canvas.set_compare_original(False))
         self.top_bar.export_clicked.connect(self.on_export_image)
         self.top_bar.settings_clicked.connect(self.on_open_settings)
+        self.top_bar.quota_clicked.connect(self._show_quota_details)
+        self.top_bar.usage_log_clicked.connect(self.on_open_usage_log)
 
         # 左侧悬浮工具栏信号
         self.left_toolbar.tool_selected.connect(self.on_tool_selected)
@@ -467,7 +646,7 @@ class MainWindow(QMainWindow):
 
         # 顶部状态胶囊文案
         if not has_img:
-            status_text = f"文生图就绪 · 模型 {self.config_manager.config.model}"
+            status_text = ""
         else:
             img = self.canvas.base_image
             mode_label = {
@@ -478,21 +657,10 @@ class MainWindow(QMainWindow):
             }.get(self._edit_mode, "编辑模式")
             status_text = f"{img.width()}×{img.height()} · {mode_label}"
 
-        can_compare = (
-            has_img
-            and self.canvas.original_image is not None
-            and self.canvas.base_image is not None
-            and self.canvas.original_image.cacheKey() != self.canvas.base_image.cacheKey()
-        )
-        # 若经过多轮修图，cacheKey 可能不同；也允许在底图与初始图尺寸或内容不同时启用对比
-        if has_img and self.canvas.original_image is not None and self.undo_stack.step_count > 1:
-            can_compare = True
-
         self.top_bar.update_state(
             has_image=has_img,
             can_undo=self.undo_stack.can_undo,
             can_redo=self.undo_stack.can_redo,
-            can_compare=can_compare,
             status_text=status_text,
         )
         self.left_toolbar.set_has_image(has_img)
@@ -898,6 +1066,152 @@ class MainWindow(QMainWindow):
             self.session_history.set_outputs_dir(updated.outputs_dir)
             self._sync_all_ui_state()
             self.show_toast(f"配置已保存（模型：{updated.model}）", "success")
+            self._start_quota_query(initial=False)
+
+    def on_open_usage_log(self) -> None:
+        if self.usage_log_store is None:
+            QMessageBox.warning(
+                self,
+                "使用日志不可用",
+                f"无法初始化本地日志数据库：{self._usage_log_init_error or '未知错误'}",
+            )
+            return
+        UsageLogDialog(self.usage_log_store, self).exec()
+
+    def _record_usage_operation(self, record: object) -> None:
+        if self.usage_log_store is None or not isinstance(record, dict):
+            return
+        try:
+            self.usage_log_store.record_operation(record)
+        except Exception as exc:
+            # 日志故障不能中断已完成的图片生成或错误处理。
+            self.show_toast(f"使用日志写入失败：{exc}", "warn", 5000)
+
+    def _start_quota_query(self, initial: bool = True) -> None:
+        if self._quota_worker is not None and self._quota_worker.isRunning():
+            return
+        config = self.config_manager.config
+        if not config.api_key.strip():
+            self.top_bar.set_quota_status("额度：未配置", "请在设置中填写 API Key")
+            return
+        self.top_bar.set_quota_status("额度：查询中…", "正在后台查询 API Token 额度")
+        worker = QuotaQueryWorker(config)
+        self._quota_worker = worker
+        self._quota_query_is_initial = initial
+        worker.finished_signal.connect(self._on_quota_query_finished)
+        worker.finished.connect(self._on_quota_worker_stopped)
+        worker.start()
+
+    def _on_quota_worker_stopped(self) -> None:
+        self._quota_worker = None
+
+    def _on_quota_query_finished(
+        self,
+        ok: bool,
+        message: str,
+        data: object,
+        conversion_info: object,
+    ) -> None:
+        if not ok or not isinstance(data, dict):
+            self._quota_data = None
+            self._quota_conversion_info = None
+            self._quota_error = message or "额度查询失败或服务端返回异常数据"
+            self._quota_conversion_error = ""
+            self.top_bar.set_quota_status(
+                "剩余额度：查询失败",
+                f"{self._quota_error}。点击查看详情或重试。",
+            )
+            return
+
+        self._quota_data = data
+        self._quota_conversion_info = conversion_info if isinstance(conversion_info, dict) else None
+        self._quota_error = ""
+        self._quota_conversion_error = message
+        available = data.get("total_available")
+        if available is None:
+            available = data.get("remain_quota")
+        unlimited_flag = data.get("unlimited_quota")
+        unlimited = unlimited_flag is True
+        if unlimited:
+            label = "剩余额度：不限"
+        elif parse_finite_decimal(available) is None:
+            label = "剩余额度：数据异常"
+        else:
+            cny = estimate_cny(available, self._quota_conversion_info)
+            if cny is not None:
+                label = f"剩余额度：¥{cny:,.2f}"
+            else:
+                label = "剩余额度：暂不可估算"
+        self.top_bar.set_quota_status(
+            label,
+            "点击查看 API 原始额度点数和人民币估算（固定汇率：1 USD = 6.75 CNY）",
+        )
+
+        if self._quota_query_is_initial and not self._quota_startup_check_done:
+            self._quota_startup_check_done = True
+            if not unlimited:
+                cny = estimate_cny(available, self._quota_conversion_info)
+                threshold = parse_finite_decimal(self.config_manager.config.quota_warning_threshold_cny)
+                if cny is not None and threshold is not None and threshold > 0 and cny < threshold:
+                    self._show_quota_warning_popup(cny, threshold)
+
+    def _show_quota_details(self) -> None:
+        if self._quota_data is None:
+            if not self.config_manager.config.api_key.strip():
+                details = "尚未配置 API Key，无法查询额度。\n请先前往设置填写 API Key。"
+            else:
+                details = f"当前没有可用的额度数据。\n最近一次查询：{self._quota_error or '尚未完成查询'}"
+        else:
+            data = self._quota_data
+            available = data.get("total_available")
+            if available is None:
+                available = data.get("remain_quota")
+            used = data.get("total_used")
+            granted = data.get("total_granted")
+            unlimited = data.get("unlimited_quota") is True
+            details = (
+                "原始 API 额度（额度点数）\n"
+                f"可用：{format_raw_quota(available)}{'（不限额）' if unlimited else ''}\n"
+                f"已用：{format_raw_quota(used)}\n"
+                f"总额：{format_raw_quota(granted)}\n\n"
+            )
+            cny_available = estimate_cny(available, self._quota_conversion_info)
+            cny_used = estimate_cny(used, self._quota_conversion_info)
+            cny_granted = estimate_cny(granted, self._quota_conversion_info)
+            if cny_available is None:
+                reason = self._quota_conversion_error or "服务端未提供有效的点数/美元换算值"
+                details += (
+                    f"剩余人民币估算：不可用（{reason}）"
+                )
+            else:
+                details += (
+                    "人民币估算额度\n"
+                    f"可用：¥{cny_available:,.2f}\n"
+                    f"已用：{'¥' + format(cny_used, ',.2f') if cny_used is not None else '数据异常'}\n"
+                    f"总额：{'¥' + format(cny_granted, ',.2f') if cny_granted is not None else '数据异常'}\n\n"
+                    f"换算依据：额度点数 ÷ quota_per_unit（{self._quota_conversion_info['quota_per_unit']} 点/美元）"
+                    f"再 × {USD_TO_CNY_RATE} = 人民币"
+                )
+        box = QMessageBox(self)
+        box.setWindowTitle("Token 额度详情")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(details)
+        box.setStandardButtons(QMessageBox.StandardButton.Close)
+        refresh_button = box.addButton("刷新额度", QMessageBox.ButtonRole.ActionRole)
+        box.exec()
+        if box.clickedButton() is refresh_button:
+            self._start_quota_query(initial=False)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        worker = self._quota_worker
+        if worker is not None and worker.isRunning():
+            if not getattr(self, "_quota_close_pending", False):
+                self._quota_close_pending = True
+                worker.finished.connect(lambda: QTimer.singleShot(0, self.close))
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _ensure_api_key_ready(self) -> bool:
         if self.config_manager.config.api_key.strip():
@@ -1119,9 +1433,11 @@ class MainWindow(QMainWindow):
             bboxes=self.canvas.bboxes,
             params=params,
             annotations=self.canvas.annotations,
+            quota_conversion_info=self._quota_conversion_info,
         )
         worker.status_updated.connect(lambda msg: self.show_toast(msg, "info", 4000))
         worker.generate_succeeded.connect(self._on_generate_succeeded)
+        worker.operation_record.connect(self._record_usage_operation)
         worker.task_failed.connect(self._on_worker_failed)
         worker.finished.connect(self._on_worker_finished)
         self._active_worker = worker
@@ -1199,7 +1515,7 @@ class MainWindow(QMainWindow):
     def _show_error_dialog(self, err_msg: str) -> None:
         """弹出可持久查看、可复制的错误详情窗口，避免长错误提示一闪而过。"""
         dlg = QDialog(self)
-        dlg.setWindowTitle("请求或解析异常详情 - Nano Banana 3")
+        dlg.setWindowTitle("请求或解析异常详情")
         dlg.setMinimumWidth(520)
         dlg.setMinimumHeight(260)
 
@@ -1226,8 +1542,8 @@ class MainWindow(QMainWindow):
         )
         btn_row.addWidget(btn_copy)
 
-        if "API 设置" in err_msg or "画面分析模型" in err_msg or "API Key" in err_msg:
-            btn_settings = QPushButton("前往 API 设置")
+        if "设置" in err_msg or "画面分析模型" in err_msg or "API Key" in err_msg:
+            btn_settings = QPushButton("前往设置")
             btn_settings.setProperty("variant", "accent")
             btn_settings.clicked.connect(lambda: (dlg.accept(), self.on_open_settings()))
             btn_row.addWidget(btn_settings)

@@ -22,7 +22,7 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
-    app.setApplicationName("Nano Banana 3")
+    app.setApplicationName("AI效果图快速生成器")
     app.setStyleSheet(APP_STYLESHEET)
 
     cfg_mgr = ConfigManager(config_path=config_path)

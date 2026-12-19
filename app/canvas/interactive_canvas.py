@@ -355,7 +355,6 @@ class InteractiveCanvas(QGraphicsView):
         # 工具与交互状态
         self._tool: CanvasTool = CanvasTool.SELECT_PAN
         self._brush_size: int = 36
-        self._is_comparing_original: bool = False
         self._show_bboxes: bool = True
 
         self._space_pressed: bool = False
@@ -389,7 +388,7 @@ class InteractiveCanvas(QGraphicsView):
         self._bbox_overlay.set_pulse_phase(self._pulse_phase)
 
     def _sync_pulse_timer(self) -> None:
-        should_run = bool(self.has_image and self._bboxes and self._show_bboxes and not self._is_comparing_original)
+        should_run = bool(self.has_image and self._bboxes and self._show_bboxes)
         if should_run and not self._pulse_timer.isActive():
             self._pulse_timer.start()
         elif not should_run and self._pulse_timer.isActive():
@@ -478,7 +477,7 @@ class InteractiveCanvas(QGraphicsView):
 
     def set_show_bboxes(self, visible: bool) -> None:
         self._show_bboxes = visible
-        self._bbox_overlay.setVisible(visible and not self._is_comparing_original)
+        self._bbox_overlay.setVisible(visible)
 
     def load_image(
         self,
@@ -570,7 +569,6 @@ class InteractiveCanvas(QGraphicsView):
         self._polygon_points.clear()
         self._is_drawing_annotation = False
         self._annotation_drag_index = None
-        self._is_comparing_original = False
         self._bbox_overlay.set_hovered_index(None)
         self._annotation_overlay.set_preview_rect(None)
         self._annotation_overlay.set_preview_points([])
@@ -599,7 +597,7 @@ class InteractiveCanvas(QGraphicsView):
         self._bboxes = bboxes
         self._bbox_overlay.set_bboxes(self._bboxes)
         self._bbox_overlay.set_hovered_index(None)
-        self._bbox_overlay.setVisible(self._show_bboxes and not self._is_comparing_original)
+        self._bbox_overlay.setVisible(self._show_bboxes)
         self._sync_pulse_timer()
         self.selection_changed.emit(self.selected_bboxes)
 
@@ -623,23 +621,6 @@ class InteractiveCanvas(QGraphicsView):
         self._bbox_overlay.set_bboxes(self._bboxes)
         self.selection_changed.emit([])
 
-    def set_compare_original(self, active: bool) -> None:
-        """按住对比原图开关。"""
-        if not self.has_image or self._original_image is None:
-            return
-        self._is_comparing_original = active
-        if active:
-            self._base_item.setPixmap(QPixmap.fromImage(self._original_image))
-            self._mask_item.setVisible(False)
-            self._bbox_overlay.setVisible(False)
-            self._annotation_overlay.setVisible(False)
-        else:
-            self._base_item.setPixmap(QPixmap.fromImage(self._base_image))
-            self._mask_item.setVisible(True)
-            self._bbox_overlay.setVisible(self._show_bboxes)
-            self._annotation_overlay.setVisible(True)
-        self.viewport().update()
-
     def fit_to_view(self) -> None:
         """双指/双击自适应画布视口。"""
         if not self.has_image:
@@ -658,19 +639,18 @@ class InteractiveCanvas(QGraphicsView):
 
     def _refresh_scene_items(self) -> None:
         if self._base_image is not None and not self._base_image.isNull():
-            display_img = self._original_image if (self._is_comparing_original and self._original_image is not None) else self._base_image
-            self._base_item.setPixmap(QPixmap.fromImage(display_img))
+            self._base_item.setPixmap(QPixmap.fromImage(self._base_image))
             self._base_item.setVisible(True)
             w, h = self._base_image.width(), self._base_image.height()
             self._scene.setSceneRect(-w * 0.5, -h * 0.5, w * 2.0, h * 2.0)
             self._bbox_overlay.set_image_size(w, h)
             self._bbox_overlay.set_bboxes(self._bboxes)
-            self._bbox_overlay.setVisible(self._show_bboxes and not self._is_comparing_original)
+            self._bbox_overlay.setVisible(self._show_bboxes)
             self._annotation_overlay.set_image_size(w, h)
             self._annotation_overlay.set_annotations(self._annotations)
-            self._annotation_overlay.setVisible(not self._is_comparing_original)
+            self._annotation_overlay.setVisible(True)
             self._refresh_mask_pixmap()
-            self._mask_item.setVisible(not self._is_comparing_original)
+            self._mask_item.setVisible(True)
         else:
             self._base_item.setPixmap(QPixmap())
             self._base_item.setVisible(False)
@@ -740,18 +720,7 @@ class InteractiveCanvas(QGraphicsView):
             painter.end()
             return
 
-        # 2. 原图对比角标提示
-        if self._is_comparing_original:
-            badge_rect = QRectF(self.viewport().width() / 2 - 70, 74, 140, 30)
-            painter.setBrush(QColor(245, 196, 81, 230))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(badge_rect, 15, 15)
-            painter.setPen(QColor("#111318"))
-            f = QFont("Microsoft YaHei UI", 9, QFont.Weight.Bold)
-            painter.setFont(f)
-            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, "正在对比初始原图")
-
-        # 3. 实时画笔/橡皮擦大小圆环光标预览
+        # 2. 实时画笔/橡皮擦大小圆环光标预览
         if (
             not self._space_pressed
             and not self._is_panning
@@ -791,7 +760,7 @@ class InteractiveCanvas(QGraphicsView):
         painter.drawText(
             QRectF(cx, cy + 36, card_w, 34),
             Qt.AlignmentFlag.AlignCenter,
-            "Nano Banana 3 创作工作台",
+            "AI效果图创作工作台",
         )
 
         sub_font = QFont("Microsoft YaHei UI", 10)
@@ -880,7 +849,7 @@ class InteractiveCanvas(QGraphicsView):
                     event.accept()
                     return
 
-            if self._tool == CanvasTool.ANNOTATE and not self._is_comparing_original:
+            if self._tool == CanvasTool.ANNOTATE:
                 point = self._clamp_scene_pos(scene_pos)
                 if self._annotation_shape == "polygon":
                     if self._polygon_points and math.hypot(point.x() - self._polygon_points[-1].x(), point.y() - self._polygon_points[-1].y()) < 4 / max(0.1, self._zoom_factor):
@@ -909,7 +878,7 @@ class InteractiveCanvas(QGraphicsView):
 
             # 画笔涂抹 / 橡皮擦模式
             if self._tool in (CanvasTool.BRUSH, CanvasTool.ERASER):
-                if self._mask_image is not None and not self._is_comparing_original:
+                if self._mask_image is not None:
                     self._is_drawing = True
                     self._last_draw_point = scene_pos
                     self._stroke_modified = True
@@ -928,7 +897,7 @@ class InteractiveCanvas(QGraphicsView):
 
             # 选择呼吸圆点热区 / 平移模式
             if self._tool == CanvasTool.SELECT_PAN:
-                if self._bboxes and self._show_bboxes and not self._is_comparing_original:
+                if self._bboxes and self._show_bboxes:
                     norm_x = scene_pos.x() / max(1, self._base_image.width())
                     norm_y = scene_pos.y() / max(1, self._base_image.height())
                     rx, ry = dot_hit_radii_norm(

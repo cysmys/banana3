@@ -7,6 +7,7 @@ from typing import List
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -32,11 +33,13 @@ _MODE_DISPLAY = {
     EditMode.UPSCALE.value: "画质增强",
 }
 
+_THUMBNAIL_SIZES = {"small": 42, "medium": 58, "large": 78}
+
 
 class HistoryCardWidget(QWidget):
     """历史记录列表单条卡片组件。"""
 
-    def __init__(self, entry: HistoryEntry, parent: QWidget | None = None) -> None:
+    def __init__(self, entry: HistoryEntry, thumb_size: int = 58, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -44,7 +47,8 @@ class HistoryCardWidget(QWidget):
 
         # 缩略图
         thumb_lbl = QLabel()
-        thumb_lbl.setFixedSize(58, 58)
+        thumb_lbl.setObjectName("historyThumbnail")
+        thumb_lbl.setFixedSize(thumb_size + 2, thumb_size + 2)
         thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         thumb_lbl.setStyleSheet(
             f"background-color: {PALETTE['bg_input']}; border-radius: 7px; border: 1px solid {PALETTE['border']};"
@@ -52,7 +56,7 @@ class HistoryCardWidget(QWidget):
         pm = QPixmap(entry.image_path)
         if not pm.isNull():
             scaled = pm.scaled(
-                56, 56,
+                thumb_size, thumb_size,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
@@ -111,6 +115,8 @@ class HistoryPanel(QFrame):
         self._collapsed = False
         self._batch_entries: List[HistoryEntry] = []
         self._batch_index = 0
+        self._entries: List[HistoryEntry] = []
+        self._active_path = ""
         self._expanded_width = 276
         self._collapsed_width = 40
         self.setFixedWidth(self._expanded_width)
@@ -147,6 +153,23 @@ class HistoryPanel(QFrame):
         header_layout.addWidget(self.btn_open_dir)
 
         root.addWidget(header)
+
+        self.size_controls = QWidget()
+        size_layout = QHBoxLayout(self.size_controls)
+        size_layout.setContentsMargins(10, 0, 10, 6)
+        size_layout.setSpacing(8)
+        size_label = QLabel("缩略图")
+        size_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
+        self.combo_thumbnail_size = QComboBox()
+        self.combo_thumbnail_size.addItem("小", "small")
+        self.combo_thumbnail_size.addItem("中", "medium")
+        self.combo_thumbnail_size.addItem("大", "large")
+        self.combo_thumbnail_size.setCurrentIndex(1)
+        self.combo_thumbnail_size.setToolTip("调整历史记录中的缩略图大小")
+        self.combo_thumbnail_size.currentIndexChanged.connect(self._on_thumbnail_size_changed)
+        size_layout.addWidget(size_label)
+        size_layout.addWidget(self.combo_thumbnail_size, 1)
+        root.addWidget(self.size_controls)
 
         # 列表内容区
         self.content_container = QWidget()
@@ -198,32 +221,47 @@ class HistoryPanel(QFrame):
             self.setFixedWidth(self._collapsed_width)
             self.title_label.setVisible(False)
             self.btn_open_dir.setVisible(False)
+            self.size_controls.setVisible(False)
             self.content_container.setVisible(False)
             self.btn_toggle.setIcon(make_icon("expand", PALETTE["text_primary"], 16))
         else:
             self.setFixedWidth(self._expanded_width)
             self.title_label.setVisible(True)
             self.btn_open_dir.setVisible(True)
+            self.size_controls.setVisible(True)
             self.content_container.setVisible(True)
             self.btn_toggle.setIcon(make_icon("collapse", PALETTE["text_primary"], 16))
         self._refresh_batch_nav()
 
     def set_entries(self, entries: List[HistoryEntry], active_path: str = "") -> None:
         """刷新展示历史列表并高亮当前正在编辑的版本。"""
+        self._entries = list(entries)
+        self._active_path = active_path
+        self._render_entries()
+
+    def _thumbnail_size(self) -> int:
+        return _THUMBNAIL_SIZES.get(self.combo_thumbnail_size.currentData(), _THUMBNAIL_SIZES["medium"])
+
+    def _on_thumbnail_size_changed(self, _index: int) -> None:
+        self._render_entries()
+
+    def _render_entries(self) -> None:
         self.list_widget.clear()
-        self.title_label.setText(f"历史记录 ({len(entries)})")
-        has_items = len(entries) > 0
+        self.title_label.setText(f"历史记录 ({len(self._entries)})")
+        has_items = len(self._entries) > 0
         self.empty_hint.setVisible(not has_items)
         self.list_widget.setVisible(has_items)
 
-        for entry in entries:
+        thumb_size = self._thumbnail_size()
+        row_height = thumb_size + 20
+        for entry in self._entries:
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setSizeHint(QSize(244, 78))
-            card = HistoryCardWidget(entry)
+            item.setSizeHint(QSize(max(100, self.list_widget.viewport().width()), row_height))
+            card = HistoryCardWidget(entry, thumb_size)
             self.list_widget.addItem(item)
             self.list_widget.setItemWidget(item, card)
-            if active_path and Path(entry.image_path) == Path(active_path):
+            if self._active_path and Path(entry.image_path) == Path(self._active_path):
                 item.setSelected(True)
 
     def set_batch_entries(self, entries: List[HistoryEntry], active_path: str = "") -> None:

@@ -9,12 +9,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFormLayout, QLabel
 
 from app.api.image_codec import create_blank_qimage
+from app.api.client import NanoBananaClient
 from app.core.config_manager import ConfigManager
 from app.core.models import AppConfig, BBoxItem, CanvasTool, EditMode, GenerateParams
-from app.ui.main_window import MainWindow
+from app.ui.main_window import ApiTaskWorker, MainWindow
+from app.ui.widgets.history_panel import HistoryPanel
+from app.core.models import HistoryEntry
 
 
 class _FakeClient:
@@ -44,7 +47,7 @@ class _FakeClient:
         progress_cb=None,
     ) -> List[QImage]:
         self.call_history.append(("generate", params.mode, params.prompt, params.resolution, params.count))
-        # 根据模式返回不同特征色图像，便于断言多轮修图与对比原图
+        # 根据模式返回不同特征色图像，便于断言多轮修图结果
         color_map = {
             EditMode.TEXT_TO_IMAGE: QColor("#1E6091"),
             EditMode.INPAINT: QColor("#D97706"),
@@ -67,6 +70,85 @@ def _wait_until(app: QApplication, predicate, timeout_ms: int = 4000) -> None:
             return
         time.sleep(0.015)
     raise AssertionError("等待异步 UI 状态超时")
+
+
+def test_history_thumbnail_sizes_rebuild_cards_and_handle_missing_images(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    image_path = tmp_path / "history.png"
+    create_blank_qimage(320, 200, QColor("#1E6091")).save(str(image_path))
+    entries = [
+        HistoryEntry(
+            entry_id=f"entry-{index}",
+            timestamp="2026-12-16T12:00:00",
+            image_path=str(image_path if index == 0 else tmp_path / f"missing-{index}.png"),
+            prompt="test prompt",
+            mode=EditMode.TEXT_TO_IMAGE.value,
+            aspect_ratio="16:10",
+            resolution="1K",
+            width=320,
+            height=200,
+        )
+        for index in range(20)
+    ]
+    panel = HistoryPanel()
+    panel.set_entries(entries, str(image_path))
+    assert panel.list_widget.count() == 20
+    assert panel.list_widget.selectedItems()
+    initial_height = panel.list_widget.item(0).sizeHint().height()
+
+    panel.combo_thumbnail_size.setCurrentIndex(0)
+    small_card = panel.list_widget.itemWidget(panel.list_widget.item(0))
+    small_thumb = small_card.findChild(QLabel, "historyThumbnail")
+    assert small_thumb.size().width() == 44
+    assert panel.list_widget.item(0).sizeHint().height() < initial_height
+    assert panel.list_widget.count() == 20
+
+    panel.combo_thumbnail_size.setCurrentIndex(2)
+    large_card = panel.list_widget.itemWidget(panel.list_widget.item(0))
+    large_thumb = large_card.findChild(QLabel, "historyThumbnail")
+    assert large_card is not small_card
+    assert large_thumb.size().width() == 80
+    assert panel.list_widget.item(0).sizeHint().height() > initial_height
+    missing_card = panel.list_widget.itemWidget(panel.list_widget.item(1))
+    assert any(label.text() == "缺失" for label in missing_card.findChildren(QLabel))
+    panel.close()
+
+
+def test_generation_log_measures_time_and_queries_balance_on_success_and_failure():
+    app = QApplication.instance() or QApplication([])
+
+    class BalanceClient(NanoBananaClient):
+        def __init__(self, fail):
+            super().__init__(AppConfig())
+            self.fail = fail
+            self.balance_calls = 0
+
+        def get_token_usage(self, timeout_seconds=20.0):
+            self.balance_calls += 1
+            return {"total_available": 500_000 - (self.balance_calls - 1) * 1_000}
+
+        def generate_or_edit(self, **kwargs):
+            if self.fail:
+                raise RuntimeError("生成失败")
+            return [create_blank_qimage(8, 8, QColor("#1E6091"))]
+
+    for fail in (False, True):
+        client = BalanceClient(fail)
+        worker = ApiTaskWorker(
+            client=client,
+            task_kind="generate",
+            base_image=None,
+            params=GenerateParams(prompt="测试"),
+            quota_conversion_info={"quota_per_unit": 500_000},
+        )
+        records = []
+        worker.operation_record.connect(records.append)
+        worker.run()
+        assert client.balance_calls == 2
+        assert len(records) == 1
+        assert records[0]["succeeded"] is not fail
+        assert records[0]["duration_seconds"] >= 0
+        assert records[0]["estimated_cost_cny"] == "0.013500"
 
 
 def test_full_ui_workflow(tmp_path: Path):
@@ -141,11 +223,9 @@ def test_full_ui_workflow(tmp_path: Path):
         and win.canvas.base_image.pixelColor(10, 10) == QColor("#D97706"),
     )
 
-    # 6. 验证按住“对比原图”按钮切回初始蓝色原图、松开恢复橙色修图结果
-    assert win.top_bar.btn_compare.isEnabled()
-    win.top_bar.compare_pressed.emit()
-    assert win.canvas._base_item.pixmap().toImage().pixelColor(10, 10) == QColor("#1E6091")
-    win.top_bar.compare_released.emit()
+    # 6. 对比功能移除后，原图数据仍保留，正常预览继续显示当前修图结果
+    assert not hasattr(win.top_bar, "btn_compare")
+    assert win.canvas.original_image.pixelColor(10, 10) == QColor("#1E6091")
     assert win.canvas._base_item.pixmap().toImage().pixelColor(10, 10) == QColor("#D97706")
 
     # 7. 验证全图增强放大 4K
@@ -190,9 +270,42 @@ def test_full_ui_workflow(tmp_path: Path):
     new_dlg.close()
 
     set_dlg = SettingsDialog(cfg_mgr.config, win)
+    basic_labels = {
+        set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
+        for row in range(set_dlg.basic_form.rowCount())
+        if set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
+    }
+    advanced_labels = {
+        set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
+        for row in range(set_dlg.advanced_form.rowCount())
+        if set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
+    }
+    assert "Base URL：" not in basic_labels
+    assert "生图/修图模型：" not in basic_labels
+    assert "Base URL：" in advanced_labels
+    assert "生图/修图模型：" in advanced_labels
+    assert set_dlg.pages.currentWidget() is set_dlg.basic_page
     set_dlg.edit_base_url.setText("https://yuangeluyou.com")
     updated_cfg = set_dlg.get_config()
     assert updated_cfg.base_url == "https://yuangeluyou.com/v1"
     set_dlg.close()
+
+    win._quota_query_is_initial = False
+    win._on_quota_query_finished(
+        True,
+        "",
+        {"total_available": 189_374, "unlimited_quota": False},
+        {"quota_per_unit": 500_000},
+    )
+    assert "剩余额度：¥2.56" in win.top_bar.status_pill.text()
+    assert "$" not in win.top_bar.status_pill.text()
+
+    win._show_quota_warning_popup(5, 20)
+    assert win._quota_warning_popup.isVisible()
+    assert win._quota_warning_popup.windowModality() == Qt.WindowModality.NonModal
+    assert win._quota_warning_timer.isSingleShot()
+    assert win._quota_warning_timer.interval() == 10_000
+    win._hide_quota_warning_popup()
+    assert not win._quota_warning_popup.isVisible()
 
     win.close()

@@ -18,6 +18,7 @@ from app.api.response_parser import (
     extract_text_from_response,
     parse_bboxes_from_text,
 )
+from app.core.usage_log import extract_response_usage
 from app.core.config_manager import normalize_base_url
 from app.core.models import AppConfig, BBoxItem, GenerateParams, MaskSendStrategy, SpatialAnnotation
 
@@ -164,7 +165,7 @@ class NanoBananaClient:
             return True, f"连接成功！共获取到 {len(models)} 个可用模型。", models
         return True, "连接成功！（服务端未返回标准模型列表，您可手动输入模型名称）", []
 
-    def get_token_usage(self) -> dict:
+    def get_token_usage(self, timeout_seconds: float = 20.0) -> dict:
         """查询当前业务 API Key 的额度；该接口仅使用 Bearer Key，不发送用户令牌头。"""
         api_key = self.config.api_key.strip()
         if not api_key:
@@ -175,10 +176,10 @@ class NanoBananaClient:
         url = f"{service_root}/api/usage/token/"
         headers = {"Authorization": f"Bearer {api_key}"}
         try:
-            with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
                 resp = client.get(url, headers=headers)
         except httpx.TimeoutException as exc:
-            raise ApiClientError(f"查询额度超时（20s）：{url}") from exc
+            raise ApiClientError(f"查询额度超时（{timeout_seconds:g}s）：{url}") from exc
         except httpx.RequestError as exc:
             raise ApiClientError(f"查询额度网络请求失败：{exc}") from exc
 
@@ -211,17 +212,42 @@ class NanoBananaClient:
             raise ApiClientError("额度查询响应缺少 data 对象")
         return data
 
+    def get_quota_conversion_info(self, timeout_seconds: float = 8.0) -> dict:
+        """读取服务端公开的额度单位与币种参数；不在客户端假定汇率。"""
+        base = self._base_url()
+        service_root = base[:-3] if base.endswith("/v1") else base
+        url = f"{service_root}/api/status"
+        try:
+            with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
+                resp = client.get(url)
+        except httpx.TimeoutException as exc:
+            raise ApiClientError("读取额度换算参数超时") from exc
+        except httpx.RequestError as exc:
+            raise ApiClientError(f"读取额度换算参数失败：{exc}") from exc
+
+        if resp.status_code >= 400:
+            raise ApiClientError(f"读取额度换算参数失败（HTTP {resp.status_code}）")
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise ApiClientError("额度换算参数响应不是有效 JSON") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise ApiClientError("额度换算参数响应缺少 data 对象")
+        return data
+
     def _post_chat_completions(
         self,
         messages: List[dict],
         extra_params: Optional[dict] = None,
         cancel_event: Optional[threading.Event] = None,
         model_override: Optional[str] = None,
+        response_usage_callback: Optional[Callable[[dict], None]] = None,
     ) -> dict:
         """发送 `POST /v1/chat/completions` 请求并返回 JSON 字典。"""
         self._ensure_not_cancelled(cancel_event)
         if not self.config.api_key.strip():
-            raise ApiClientError("尚未配置 API Key，请先在右上角【API 设置】中填写。")
+            raise ApiClientError("尚未配置 API Key，请先在右上角【设置】中填写。")
 
         url = f"{self._base_url()}/chat/completions"
         chosen_model = (model_override or self.config.model).strip() or "gemini-nano-banana-3"
@@ -238,22 +264,63 @@ class NanoBananaClient:
             with httpx.Client(timeout=timeout, follow_redirects=True) as client:
                 resp = client.post(url, headers=self._headers(), json=payload)
         except httpx.TimeoutException as exc:
+            self._notify_response_usage(response_usage_callback, {}, {}, None)
             raise ApiClientError(
-                f"请求超时（超过 {self.config.timeout_seconds} 秒），可在【API 设置】中调大超时时间。"
+                f"请求超时（超过 {self.config.timeout_seconds} 秒），可在【设置】中调大超时时间。"
             ) from exc
         except httpx.RequestError as exc:
+            self._notify_response_usage(response_usage_callback, {}, {}, None)
             raise ApiClientError(f"网络连接异常：{exc}") from exc
 
-        self._ensure_not_cancelled(cancel_event)
-
         if resp.status_code >= 400:
+            self._notify_response_usage(
+                response_usage_callback,
+                self._safe_response_json(resp),
+                resp.headers,
+                resp.status_code,
+            )
+            self._ensure_not_cancelled(cancel_event)
             err_msg = self._extract_error_message(resp)
             raise ApiClientError(f"API 调用失败 ({resp.status_code})：{err_msg}")
 
         try:
-            return resp.json()
+            response_payload = resp.json()
         except Exception as exc:
+            self._notify_response_usage(response_usage_callback, {}, resp.headers, resp.status_code)
+            self._ensure_not_cancelled(cancel_event)
             raise ApiClientError(f"API 返回的不是合法 JSON：{resp.text[:200]}") from exc
+        self._notify_response_usage(
+            response_usage_callback,
+            response_payload,
+            resp.headers,
+            resp.status_code,
+        )
+        self._ensure_not_cancelled(cancel_event)
+        return response_payload
+
+    @staticmethod
+    def _safe_response_json(resp: httpx.Response) -> dict:
+        try:
+            payload = resp.json()
+        except Exception:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _notify_response_usage(
+        callback: Optional[Callable[[dict], None]],
+        payload: object,
+        headers: object,
+        status_code: int | None,
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            safe_headers = headers if hasattr(headers, "items") else {}
+            callback(extract_response_usage(payload, safe_headers, status_code))
+        except Exception:
+            # 日志元数据解析失败不能改变图片生成请求的结果。
+            pass
 
     @staticmethod
     def _extract_error_message(resp: httpx.Response) -> str:
@@ -333,7 +400,7 @@ class NanoBananaClient:
 
         raise ApiClientError(
             f"当前主模型（{main_model}）属于图像生成专用模型，无法稳定输出部位坐标 JSON。\n\n"
-            "请点击右上角【API 设置】，在【画面分析模型】中选择或填入一个多模态视觉理解模型"
+            "请点击右上角【设置】，在【画面分析模型】中选择或填入一个多模态视觉理解模型"
             "（例如：gemini-3-flash-preview、gemini-3.5-flash 或 gpt-4o）。"
         )
 
@@ -360,7 +427,7 @@ class NanoBananaClient:
         if not raw_text and extracted_imgs:
             raise ApiClientError(
                 f"智能分析失败：所选分析模型（{vision_model}）直接生成并返回了图片，而非部位 JSON 坐标。\n\n"
-                "请在右上角【API 设置】中将【画面分析模型】切换为支持纯文本 JSON 输出的视觉理解模型"
+                "请在右上角【设置】中将【画面分析模型】切换为支持纯文本 JSON 输出的视觉理解模型"
                 "（如 gemini-3-flash-preview 或 gpt-4o）。"
             )
 
@@ -381,7 +448,7 @@ class NanoBananaClient:
                 raise ApiClientError(
                     f"智能分析失败：模型（{vision_model}）返回了图片或非坐标内容（{exc}）。\n\n"
                     "说明：绘图模型通常会把分析请求误认为画图任务并扣费出图。\n"
-                    "请在【API 设置】中将【画面分析模型】设为视觉对话模型（如 gemini-3-flash-preview）。\n\n"
+                    "请在【设置】中将【画面分析模型】设为视觉对话模型（如 gemini-3-flash-preview）。\n\n"
                     f"模型实际返回预览：\n{sanitize_response_preview(raw_text, 450)}"
                 ) from exc
             raise ApiClientError(
@@ -408,6 +475,7 @@ class NanoBananaClient:
         cancel_event: Optional[threading.Event] = None,
         progress_cb: Optional[Callable[[str], None]] = None,
         annotations: Optional[List[SpatialAnnotation]] = None,
+        usage_callback: Optional[Callable[[dict], None]] = None,
     ) -> List[QImage]:
         """
         执行文生图、局部重绘、图生图、抠图或画质增强。
@@ -441,6 +509,7 @@ class NanoBananaClient:
                 messages=messages,
                 extra_params=extra_params,
                 cancel_event=cancel_event,
+                response_usage_callback=usage_callback,
             )
             extracted = extract_images_from_response(payload)
             if not extracted:
