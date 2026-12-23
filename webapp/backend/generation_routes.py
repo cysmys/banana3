@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api")
 
 
 def public_asset(record: dict) -> dict:
-    return {key: record[key] for key in ("id", "kind", "width", "height", "size_bytes", "created_at")}
+    return {key: record[key] for key in ("id", "kind", "width", "height", "size_bytes", "created_at", "media_type")}
 
 
 @router.post("/assets", status_code=201)
@@ -54,16 +54,16 @@ def asset_content(asset_id: UUID, request: Request, download: bool = False, loca
                   actor: SessionUser = Depends(current_session)):
     assets = request.app.state.assets
     asset = str(asset_id)
-    assets.get(actor.user_id, asset)
+    record = assets.get(actor.user_id, asset)
     r2 = request.app.state.r2_store
     if r2 and not local:
         url = r2.delivery_url(assets, actor.user_id, asset, download=download)
         if url:
             return RedirectResponse(url)
-    path = assets.path(actor.user_id, asset)
+    path = assets.path(actor.user_id, asset, record["media_type"])
     if not path.is_file():
         raise ServiceError(404, "asset_unavailable", "图片文件不可用")
-    return FileResponse(path, media_type="image/png", filename=f"{asset}.png" if download else None)
+    return FileResponse(path, media_type=record["media_type"], filename=path.name if download else None)
 
 
 @router.get("/assets/{asset_id}/thumbnail")

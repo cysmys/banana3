@@ -47,9 +47,25 @@ def annotation_guide(raw: bytes, annotations: list[SpatialAnnotation]):
     return pil_to_qimage(Image.alpha_composite(base, overlay))
 
 
+def load_canvas_image(raw: bytes, code: str, detail: str):
+    from PySide6.QtGui import QImage
+    from app.api.image_codec import bytes_to_qimage
+
+    image = QImage.fromData(raw)
+    if not image.isNull():
+        return image
+    # Some headless Qt installations lack the WebP decoder.
+    try:
+        image = bytes_to_qimage(raw)
+        if not image.isNull():
+            return image
+    except (OSError, ValueError):
+        pass
+    raise ServiceError(400, code, detail)
+
+
 def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list[dict]:
     # Reuse the desktop prompt rules. Qt is used only for off-screen QImage operations.
-    from PySide6.QtGui import QImage
     from app.api.image_codec import pil_to_qimage
     from app.api.prompt_builder import build_generation_messages
 
@@ -57,9 +73,7 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list
     source_bytes = None
     if body.source_asset_id:
         source_bytes = assets.read(owner, str(body.source_asset_id))
-        source = QImage.fromData(source_bytes)
-        if source.isNull():
-            raise ServiceError(400, "invalid_source", "原图不可用")
+        source = load_canvas_image(source_bytes, "invalid_source", "原图不可用")
     if body.mask_asset_id:
         with Image.open(io.BytesIO(assets.read(owner, str(body.mask_asset_id)))) as image:
             gray = image.convert("L")
@@ -78,28 +92,22 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list
                             aspect_ratio=body.aspect_ratio, resolution=body.resolution,
                             prompt_style_name=body.prompt_style_name, prompt_style_prompt=body.prompt_style_prompt,
                             style_name=body.style_name, style_prompt=body.style_prompt)
-    reference = QImage.fromData(assets.read(owner, str(body.reference_asset_id))) if body.reference_asset_id else None
+    reference = (load_canvas_image(assets.read(owner, str(body.reference_asset_id)), "invalid_reference", "参考图不可用")
+                 if body.reference_asset_id else None)
     references = {}
     for index, item in enumerate(body.annotations, 1):
         if item.reference_asset_id:
-            image = QImage.fromData(assets.read(owner, str(item.reference_asset_id)))
-            if image.isNull():
-                raise ServiceError(400, "invalid_reference", "参考图不可用")
-            references[index] = image
-    if reference is not None and reference.isNull():
-        raise ServiceError(400, "invalid_reference", "参考图不可用")
+            references[index] = load_canvas_image(assets.read(owner, str(item.reference_asset_id)),
+                                                  "invalid_reference", "参考图不可用")
     return build_generation_messages(params, source, mask, [], annotations=annotations,
                                      annotation_guide_image=guide, annotation_reference_image=reference,
                                      annotation_references=references)
 
 
 def build_analysis_messages(body: GenerationBody, owner: str, assets: AssetStore):
-    from PySide6.QtGui import QImage
     from app.api.prompt_builder import build_analyze_messages
 
-    image = QImage.fromData(assets.read(owner, str(body.source_asset_id)))
-    if image.isNull():
-        raise ServiceError(400, "invalid_source", "原图不可用")
+    image = load_canvas_image(assets.read(owner, str(body.source_asset_id)), "invalid_source", "原图不可用")
     return build_analyze_messages(image), image.width(), image.height()
 
 

@@ -61,6 +61,7 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
     with TestClient(app, follow_redirects=False) as client:
         owner, headers = login(client, "admin", bootstrap_password)
         asset = client.post("/api/assets", content=png(), headers={**headers, "Content-Type": "image/png"}).json()["asset"]
+        assert asset["media_type"] == "image/webp"
         asset_id = asset["id"]
         content = f"/api/assets/{asset_id}/content"
         thumb = f"/api/assets/{asset_id}/thumbnail"
@@ -80,10 +81,12 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         assert not mirror.copy_next()
         original_link = client.get(content)
         assert original_link.status_code == 307 and original_link.headers["Location"].startswith(ENDPOINT)
+        assert original_link.headers["Location"].endswith("image.webp?signed=example")
+        assert fake.objects[R2Store.object_key(owner, asset_id, False, "image/webp")][0] == "image/webp"
         assert original_link.headers["Cache-Control"] == "no-store"
         assert client.get(thumb).headers["Location"].endswith("thumbnail.jpg?signed=example")
         assert client.get(f"{content}?download=true").status_code == 307
-        assert fake.links[-1]["ResponseContentDisposition"] == f'attachment; filename="{asset_id}.png"'
+        assert fake.links[-1]["ResponseContentDisposition"] == f'attachment; filename="{asset_id}.webp"'
         fallback = client.get(f"{content}?download=true&local=true")
         assert fallback.status_code == 200 and fallback.headers["Content-Disposition"].startswith("attachment;")
         assert assets.read(owner, asset_id) == fallback.content
@@ -93,7 +96,7 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         assets.save_results(owner, job["id"], claimed["run_token"], [png()], {})
         result_id = app.state.jobs.get(owner, job["id"])["results"][0]["id"]
         assert mirror.copy_next()
-        assert client.get(f"/api/assets/{result_id}/content").status_code == 307
+        assert client.get(f"/api/assets/{result_id}/content").headers["Location"].endswith("image.png?signed=example")
         mask = assets.save(owner, png(), "mask")
         assert not mirror.copy_next()
         assert client.get(f"/api/assets/{mask['id']}/content").status_code == 200

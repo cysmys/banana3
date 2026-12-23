@@ -12,6 +12,7 @@ export interface Asset {
   height: number
   size_bytes: number
   created_at: number
+  media_type?: 'image/png' | 'image/jpeg' | 'image/webp'
 }
 export interface Job {
   prompt?: string
@@ -53,6 +54,10 @@ export const statusLabels: Record<JobStatus, string> = {
 export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running'
 export const assetUrl = (id: string) => `/api/assets/${encodeURIComponent(id)}/content`
 export const assetDownloadUrl = (id: string) => `${assetUrl(id)}?download=true`
+export function assetFilename(asset: Asset) {
+  const extension = asset.media_type === 'image/webp' ? 'webp' : asset.media_type === 'image/jpeg' ? 'jpg' : 'png'
+  return `${asset.id}.${extension}`
+}
 export const thumbnailUrl = (id: string) => `/api/assets/${encodeURIComponent(id)}/thumbnail`
 export function retryLocalImage(event: SyntheticEvent<HTMLImageElement>) {
   const img = event.currentTarget

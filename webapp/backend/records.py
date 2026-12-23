@@ -11,7 +11,7 @@ def history(db, owner: str, offset: int, limit: int) -> dict:
     with db.connection() as conn:
         total = conn.execute("SELECT COUNT(*) FROM assets WHERE owner_id=? AND kind IN ('upload','result')",
                              (owner,)).fetchone()[0]
-        rows = conn.execute("""SELECT a.id, a.kind, a.width, a.height, a.size_bytes, a.created_at,
+        rows = conn.execute("""SELECT a.id, a.kind, a.width, a.height, a.size_bytes, a.created_at, a.media_type,
             h.metadata_json, j.request_json FROM assets a
             LEFT JOIN history_metadata h ON h.asset_id=a.id
             LEFT JOIN generation_jobs j ON j.id=a.job_id AND j.owner_id=a.owner_id
@@ -19,7 +19,7 @@ def history(db, owner: str, offset: int, limit: int) -> dict:
             ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?""", (owner, limit, offset)).fetchall()
     items = []
     for row in rows:
-        item = {k: row[k] for k in ("id", "kind", "width", "height", "size_bytes", "created_at")}
+        item = {k: row[k] for k in ("id", "kind", "width", "height", "size_bytes", "created_at", "media_type")}
         meta = json.loads(row["metadata_json"] or row["request_json"] or "{}")
         item["metadata"] = {k: meta[k] for k in ("prompt", "mode", "aspect_ratio", "resolution")
                             if k in meta}

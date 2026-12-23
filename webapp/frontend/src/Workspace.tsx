@@ -5,8 +5,9 @@ import { emptyEditor, type Annotation, type EditorState, type Shape } from './ed
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
 import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
-import { assetDownloadUrl, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
+import { assetDownloadUrl, assetFilename, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
   type Asset, type Job, type JobInput, type Mode } from './workspaceApi'
+import { MAX_UPLOAD_BYTES, PHOTO_TYPES, preparePhoto } from './photoUpload'
 import './workspace.css'
 
 const errors: Record<string, string> = {
@@ -285,35 +286,28 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (resetPrompt) { setPrompt(''); setPromptStyle(null) }
   }
   async function uploadReference(file: File): Promise<string | null> {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
-      setError('请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。'); return null
+    if (!PHOTO_TYPES.includes(file.type)) {
+      setError('请选择 JPG、PNG 或 WebP 图片。'); return null
     }
     setUploading(true); setError('')
     try {
-      const bitmap = await createImageBitmap(file)
-      const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-      const context = canvas.getContext('2d')
-      if (!context) { bitmap.close(); throw new Error('无法处理参考图') }
-      context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height)
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close()
-      const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
-        value => value ? resolve(value) : reject(new Error('参考图转换失败')), 'image/jpeg', .82))
-      const uploaded = await uploadAsset(new File([blob], 'reference.jpg', { type: 'image/jpeg' }), 'upload', csrf)
+      const photo = await preparePhoto(file, 800)
+      if (photo.size > MAX_UPLOAD_BYTES) throw new Error('处理后的参考图超过 20 MiB。')
+      const uploaded = await uploadAsset(photo, 'upload', csrf)
       return uploaded.id
     } catch (err) { setError(errorText(err)); return null } finally { setUploading(false) }
   }
   async function upload(file: File, kind: 'upload' | 'mask') {
     if (uploading) return
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
-      setError('请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。'); return
+    if (!PHOTO_TYPES.includes(file.type)) {
+      setError('请选择 JPG、PNG 或 WebP 图片。'); return
     }
     if (kind === 'mask' && !asset) { setError('请先打开原图。'); return }
     setUploading(true); setError('')
     try {
-      const uploaded = await uploadAsset(file, kind, csrf)
+      const prepared = kind === 'upload' ? await preparePhoto(file, 1200) : file
+      if (prepared.size > MAX_UPLOAD_BYTES) throw new Error('上传文件超过 20 MiB。')
+      const uploaded = await uploadAsset(prepared, kind, csrf)
       if (!mounted.current) return
       if (kind === 'mask') {
         if (uploaded.width !== asset?.width || uploaded.height !== asset?.height) {
@@ -405,7 +399,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && asset) {
         event.preventDefault()
-        const link = document.createElement('a'); link.href = assetDownloadUrl(asset.id); link.download = `${asset.id}.png`; link.click()
+        const link = document.createElement('a'); link.href = assetDownloadUrl(asset.id); link.download = assetFilename(asset); link.click()
       }
     }
     window.addEventListener('keydown', shortcuts)
@@ -426,12 +420,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
       <div className="bar-group">
         <button className="ghost" onClick={() => clearCanvas(true)}><Icon name="new" />新建画布</button>
-        <button className="ghost" disabled={uploading} onClick={() => fileInput.current?.click()}><Icon name="open" />打开图片</button>
+        <button className="ghost" disabled={uploading} onClick={() => fileInput.current?.click()}><Icon name="open" />{uploading ? '正在处理图片…' : '打开图片'}</button>
         <button className="ghost" disabled={!asset} onClick={() => clearCanvas()}><Icon name="clear" />清空画布</button>
       </div>
       <div className="bar-spacer" />
       <div className="bar-group">
-        {asset ? <a className="ghost" href={assetDownloadUrl(asset.id)} download={`${asset.id}.png`}><Icon name="export" />导出</a> :
+        {asset ? <a className="ghost" href={assetDownloadUrl(asset.id)} download={assetFilename(asset)}><Icon name="export" />导出</a> :
           <button className="ghost" disabled><Icon name="export" />导出</button>}
         <button className="ghost" disabled={!editor.canUndo} onClick={() => editorHandle.current?.undo()}>撤销</button>
         <button className="ghost" disabled={!editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>

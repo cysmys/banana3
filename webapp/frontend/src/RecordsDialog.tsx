@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiRequest, type Session } from './api'
-import { assetDownloadUrl, assetUrl, retryLocalImage, thumbnailUrl, type Asset } from './workspaceApi'
+import { assetDownloadUrl, assetFilename, assetUrl, retryLocalImage, thumbnailUrl, type Asset } from './workspaceApi'
 import type { Annotation } from './editor'
 import './records.css'
 
@@ -126,7 +126,7 @@ export function RecordsDialog({ tab, session, onClose, onRestore }: RecordsProps
         {selected && <div className="record-preview"><img src={assetUrl(selected.id)} alt="历史图片预览" onError={retryLocalImage} />
           <div><p>{selected.width} × {selected.height} · {modes[selected.metadata.mode ?? ''] ?? '图片'}</p>
             <button onClick={() => onRestore?.(selected)}>恢复到画布</button>{' '}
-            <a href={assetDownloadUrl(selected.id)} download={`${selected.id}.png`}>下载图片</a></div></div>}
+            <a href={assetDownloadUrl(selected.id)} download={assetFilename(selected)}>下载图片</a></div></div>}
       </>}
       {tab === 'usage' && <>
         <div className="records-filters">

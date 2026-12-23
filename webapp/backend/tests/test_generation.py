@@ -118,7 +118,8 @@ def test_assets_isolation_validation_and_csrf(generation_app, bootstrap_password
         assert upload(admin, headers, png((5000, 5000))).status_code == 413
         asset = upload(admin, headers).json()["asset"]
         assert asset["width"] == 8
-        assert admin.get(f"/api/assets/{asset['id']}/content").headers["content-type"] == "image/png"
+        assert asset["media_type"] == "image/webp"
+        assert admin.get(f"/api/assets/{asset['id']}/content").headers["content-type"] == "image/webp"
         assert admin.get(f"/api/assets/{asset['id']}/thumbnail").headers["content-type"] == "image/jpeg"
         password = secrets.token_urlsafe(24)
         created = admin.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})

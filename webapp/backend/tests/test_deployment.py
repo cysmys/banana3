@@ -1,14 +1,17 @@
+import hashlib
 import io
 import sqlite3
 import threading
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from webapp.backend import backup
-from webapp.backend.assets import normalize_image
+from webapp.backend import backup, database
+from webapp.backend.assets import AssetStore, normalize_image
+from webapp.backend.auth import AuthService
 from webapp.backend.generation_settings import GenerationSettings
 from webapp.backend.worker import Supervisor
 
@@ -41,15 +44,21 @@ def test_backup_restore_is_verified_and_never_overwrites(auth_app, bootstrap_pas
         owner = response.json()["user"]["id"]
         buf = io.BytesIO()
         Image.new("RGB", (8, 8), "blue").save(buf, "PNG")
-        auth_app.state.assets.save(owner, buf.getvalue(), "upload")
+        webp = auth_app.state.assets.save(owner, buf.getvalue(), "upload")
+        mask = auth_app.state.assets.save(owner, buf.getvalue(), "mask")
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(jpg_buf, "JPEG")
+        jpeg = auth_app.state.assets.save(owner, jpg_buf.getvalue(), "upload")
+        assert [item["media_type"] for item in (webp, mask, jpeg)] == ["image/webp", "image/png", "image/jpeg"]
         data = auth_app.state.assets.root.parent
         target = tmp_path / "snapshot"
-        assert backup.backup(data, target)["assets"] == 1
-        assert len(backup.verify(target)) == 1
+        assert backup.backup(data, target)["assets"] == 3
+        assert len(backup.verify(target)) == 3
         with pytest.raises(ValueError):
             backup.backup(data, target)
         restored = tmp_path / "restored"
-        assert backup.restore(target, restored)["assets"] == 1
+        assert backup.restore(target, restored)["assets"] == 3
+        assert {file.suffix for file in (restored / "assets" / owner).iterdir()} == {".webp", ".png", ".jpg"}
         with sqlite3.connect(restored / "accounts.sqlite3") as conn:
             assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
@@ -61,6 +70,34 @@ def test_backup_restore_is_verified_and_never_overwrites(auth_app, bootstrap_pas
         image.write_bytes(b"corrupted test copy")
         with pytest.raises(ValueError):
             backup.verify(target)
+
+
+def test_restore_old_png_backup_and_migrate(bootstrap_password, tmp_path, monkeypatch):
+    source = tmp_path / "old-data"
+    db = database.Database(source / "accounts.sqlite3")
+    with monkeypatch.context() as previous_schema:
+        previous_schema.setattr(database, "MIGRATIONS", database.MIGRATIONS[:-1])
+        db.migrate()
+    AuthService(db, 3600).initialize_admin(bootstrap_password)
+    asset_id = str(uuid4())
+    png = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(png, "PNG")
+    raw = png.getvalue()
+    with db.transaction() as conn:
+        owner = conn.execute("SELECT id FROM users").fetchone()[0]
+        conn.execute("""INSERT INTO assets(id, owner_id, kind, width, height, size_bytes, sha256, created_at)
+            VALUES (?,?,'upload',8,8,?,?,1)""", (asset_id, owner, len(raw), hashlib.sha256(raw).hexdigest()))
+    path = source / "assets" / owner / f"{asset_id}.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    snapshot, restored = tmp_path / "snapshot", tmp_path / "restore"
+    assert backup.backup(source, snapshot)["assets"] == 1
+    assert backup.restore(snapshot, restored)["assets"] == 1
+    restored_db = database.Database(restored / "accounts.sqlite3")
+    restored_db.migrate()
+    assets = AssetStore(restored_db, restored / "assets", GenerationSettings())
+    assert assets.get(owner, asset_id)["media_type"] == "image/png"
+    assert assets.read(owner, asset_id) == raw
 
 
 def test_supervisor_recovers_after_failed_completion_write():

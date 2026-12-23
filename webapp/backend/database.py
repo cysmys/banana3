@@ -143,6 +143,10 @@ MIGRATIONS = (
         )""",
         "CREATE INDEX r2_pending_copies ON r2_asset_copies(target, ready, retry_at)",
     ),
+    (
+        """ALTER TABLE assets ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image/png'
+            CHECK(media_type IN ('image/png','image/jpeg','image/webp'))""",
+    ),
 )
 
 

@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from uuid import UUID
 
+from webapp.backend.assets import IMAGE_EXTENSIONS
 from webapp.backend.database import MIGRATIONS
 from webapp.backend.legacy import file_hash, sources
 
@@ -19,7 +20,7 @@ def readonly(path: Path):
     return conn
 
 
-def asset_paths(db: Path) -> list[tuple[str, str, str]]:
+def asset_paths(db: Path) -> list[tuple[str, str, str, str]]:
     conn = readonly(db)
     try:
         if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -29,9 +30,12 @@ def asset_paths(db: Path) -> list[tuple[str, str, str]]:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if not 2 <= version <= len(MIGRATIONS):
             raise ValueError("不支持的数据库版本")
-        rows = conn.execute("SELECT owner_id, id, sha256 FROM assets ORDER BY owner_id,id").fetchall()
-        for owner, asset, sha in rows:
-            if str(UUID(owner)) != owner or str(UUID(asset)) != asset or len(sha) != 64:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(assets)")}
+        media_column = "media_type" if "media_type" in columns else "'image/png'"
+        rows = conn.execute(f"SELECT owner_id, id, sha256, {media_column} FROM assets ORDER BY owner_id,id").fetchall()
+        for owner, asset, sha, media_type in rows:
+            if (str(UUID(owner)) != owner or str(UUID(asset)) != asset or len(sha) != 64
+                    or media_type not in IMAGE_EXTENSIONS):
                 raise ValueError("资产索引无效")
         return rows
     finally:
@@ -82,17 +86,17 @@ def backup(data_dir: Path, destination: Path) -> dict:
         dst.close()
         src.close()
     rows = asset_paths(target_db)
-    for owner, asset, sha in rows:
-        relative = Path("assets") / owner / (asset + ".png")
+    for owner, asset, sha, media_type in rows:
+        relative = Path("assets") / owner / (asset + IMAGE_EXTENSIONS[media_type])
         copy_verified(checked_file(data_dir, relative), destination / relative, sha)
     manifest = {"format": 1, "database_sha256": file_hash(target_db),
-                "assets": [{"owner": o, "id": a, "sha256": s} for o, a, s in rows]}
+                "assets": [{"owner": o, "id": a, "sha256": s} for o, a, s, _ in rows]}
     with (destination / "manifest.json").open("x", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     return {"assets": len(rows), "database_sha256": manifest["database_sha256"]}
 
 
-def verify(source: Path) -> list[tuple[str, str, str]]:
+def verify(source: Path) -> list[tuple[str, str, str, str]]:
     source = source.resolve()
     manifest = json.loads(checked_file(source, Path("manifest.json")).read_text(encoding="utf-8"))
     if manifest.get("format") != 1:
@@ -105,11 +109,11 @@ def verify(source: Path) -> list[tuple[str, str, str]]:
     if file_hash(db) != manifest.get("database_sha256"):
         raise ValueError("数据库校验失败")
     rows = asset_paths(db)
-    expected = [{"owner": o, "id": a, "sha256": s} for o, a, s in rows]
+    expected = [{"owner": o, "id": a, "sha256": s} for o, a, s, _ in rows]
     if expected != manifest.get("assets"):
         raise ValueError("资产数量或索引不匹配")
-    for owner, asset, sha in rows:
-        if file_hash(checked_file(source, Path("assets") / owner / (asset + ".png"))) != sha:
+    for owner, asset, sha, media_type in rows:
+        if file_hash(checked_file(source, Path("assets") / owner / (asset + IMAGE_EXTENSIONS[media_type]))) != sha:
             raise ValueError("图片校验失败")
     return rows
 
@@ -122,8 +126,8 @@ def restore(source: Path, destination: Path) -> dict:
     destination.mkdir(parents=True, exist_ok=False)
     db = checked_file(source, Path("accounts.sqlite3"))
     copy_verified(db, destination / "accounts.sqlite3", manifest["database_sha256"])
-    for owner, asset, sha in rows:
-        relative = Path("assets") / owner / (asset + ".png")
+    for owner, asset, sha, media_type in rows:
+        relative = Path("assets") / owner / (asset + IMAGE_EXTENSIONS[media_type])
         copy_verified(checked_file(source, relative), destination / relative, sha)
     asset_paths(destination / "accounts.sqlite3")
     # Restored sessions must not remain valid in the recovered deployment.

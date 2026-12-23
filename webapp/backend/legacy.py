@@ -276,7 +276,7 @@ def import_plans(report: dict, plans: list[dict], expected: str, owner: str, ass
                 if digest(raw) != plan["file_sha"]:
                     raise ServiceError(409, "preview_changed", "图片已变化，请重新预览")
                 data, width, height = normalize_image(raw, assets.settings)
-                path = assets.path(owner, target)
+                path = assets.path(owner, target, "image/png")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 sha = digest(data)
                 try:
@@ -319,7 +319,7 @@ def import_plans(report: dict, plans: list[dict], expected: str, owner: str, ass
             if plan["category"] == "history":
                 asset = conn.execute("SELECT sha256 FROM assets WHERE id=? AND owner_id=?",
                                      (row["target_id"], owner)).fetchone()
-                path = assets.path(owner, row["target_id"])
+                path = assets.path(owner, row["target_id"], "image/png")
                 valid = asset is not None and path.is_file() and file_hash(path) == asset["sha256"]
             else:
                 valid = conn.execute("SELECT 1 FROM imported_usage WHERE id=? AND owner_id=?",

@@ -87,14 +87,32 @@ const api = httpServer(async (req, res) => {
   if (path === '/api/admin/legacy/preview') return json(res, 200, { fingerprint: 'a'.repeat(64),
     history: 1, usage: 2, issues: ['缺失图片 example.png'], unknown_fields: ['history:extra'] })
   if (path === '/api/assets' && req.method === 'POST') {
-    const asset = { id: randomUUID(), kind: url.searchParams.get('kind'), width: body.readUInt32BE(16),
-      height: body.readUInt32BE(20), size_bytes: body.length, created_at: 1 }
+    const media_type = req.headers['content-type']
+    let width, height
+    if (media_type === 'image/webp') {
+      const header = body.toString('ascii', 12, 16)
+      if (header === 'VP8X') {
+        width = 1 + body.readUIntLE(24, 3)
+        height = 1 + body.readUIntLE(27, 3)
+      } else {
+        assert.equal(header, 'VP8 ')
+        width = body.readUInt16LE(26) & 0x3fff
+        height = body.readUInt16LE(28) & 0x3fff
+      }
+    } else {
+      assert.equal(media_type, 'image/png')
+      width = body.readUInt32BE(16)
+      height = body.readUInt32BE(20)
+    }
+    const asset = { id: randomUUID(), kind: url.searchParams.get('kind'), width, height, media_type,
+      size_bytes: body.length, created_at: 1 }
     assets.set(asset.id, asset); assetData.set(asset.id, body)
     return json(res, 201, { asset })
   }
   if (/^\/api\/assets\/[^/]+\/(content|thumbnail)$/.test(path)) {
     const id = path.split('/')[3]
-    res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(assetData.get(id) ?? png)
+    res.writeHead(200, { 'Content-Type': assets.get(id)?.media_type ?? 'image/png' })
+    return res.end(assetData.get(id) ?? png)
   }
   const annotationRoute = path.match(/^\/api\/assets\/([^/]+)\/annotations$/)
   if (annotationRoute) {
@@ -205,6 +223,30 @@ try {
   assert.equal(await settings.getByLabel('API Key').count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
   assert.equal(await page.getByRole('button', { name: '关闭额度提醒' }).count(), 0)
+  const preparation = await page.evaluate(async () => {
+    const { preparePhoto } = await import('/src/photoUpload.ts')
+    const makeFile = async (width, height) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = width; canvas.height = height
+      return new File([await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'))],
+        'photo.jpg', { type: 'image/jpeg' })
+    }
+    const small = await makeFile(900, 600)
+    const portrait = await preparePhoto(await makeFile(1800, 2400), 1200)
+    const bitmap = await createImageBitmap(portrait)
+    const dimensions = [bitmap.width, bitmap.height]
+    bitmap.close()
+    const toBlob = HTMLCanvasElement.prototype.toBlob
+    let fallback
+    try {
+      HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+        toBlob.call(this, callback, type === 'image/webp' ? 'image/png' : type, quality)
+      }
+      fallback = (await preparePhoto(await makeFile(2400, 1800), 1200)).type
+    } finally { HTMLCanvasElement.prototype.toBlob = toBlob }
+    return { smallKept: await preparePhoto(small, 1200) === small, dimensions, format: portrait.type, fallback }
+  })
+  assert.deepEqual(preparation, { smallKept: true, dimensions: [900, 1200], format: 'image/webp', fallback: 'image/jpeg' })
   const highRes = Buffer.from(await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 4096; canvas.height = 4096
@@ -216,7 +258,10 @@ try {
   await page.route(imageWithoutFallback, route => route.fulfill({ status: 503, body: 'Image delivery unavailable' }))
   await page.locator('input[type=file]').first().setInputFiles({ name: 'source.png', mimeType: 'image/png', buffer: highRes })
   await page.getByAltText('当前画布图片').waitFor()
-  await page.waitForFunction(() => document.querySelector('.canvas-image')?.naturalWidth === 4096)
+  await page.waitForFunction(() => document.querySelector('.canvas-image')?.naturalWidth === 1200)
+  assert.equal([...assets.values()].at(-1).media_type, 'image/webp')
+  assert.ok([...assets.values()].at(-1).size_bytes < highRes.length)
+  assert.match(await page.getByRole('link', { name: '导出' }).getAttribute('download'), /\.webp$/)
   assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), /[?&]local=true$/)
   await page.unroute(imageWithoutFallback)
   await page.getByRole('button', { name: '选择生成风格' }).click()
@@ -255,10 +300,15 @@ try {
   await page.mouse.down()
   await page.mouse.move(largeRect.x + largeRect.width * .45, largeRect.y + largeRect.height * .4, { steps: 4 })
   await page.mouse.up()
-  assert.equal(await page.locator('.mask-layer').evaluate(c => c.width), 4096)
+  assert.equal(await page.locator('.mask-layer').evaluate(c => c.width), 1200)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.getByLabel('操作模式').selectOption('inpaint')
-  await page.locator('input[type=file]').nth(1).setInputFiles({ name: 'mask.png', mimeType: 'image/png', buffer: highRes })
+  const maskPng = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1200
+    return canvas.toDataURL('image/png').split(',')[1]
+  }), 'base64')
+  await page.locator('input[type=file]').nth(1).setInputFiles({ name: 'mask.png', mimeType: 'image/png', buffer: maskPng })
   await page.getByText('蒙版已上传', { exact: false }).waitFor()
   await page.locator('textarea').fill('模拟局部修改')
   await page.getByRole('button', { name: '生图', exact: true }).click()
@@ -313,7 +363,8 @@ try {
   await stroke(.625, .40, .60, .44)
   await stroke(.675, .52, .70, .50)
   await page.getByLabel('标注形状').selectOption('ellipse')
-  await stroke(.55, .55, .70, .70)
+  await stroke(.35, .38, .48, .51)
+  await page.locator('.annotation-layer ellipse').waitFor()
   await page.getByLabel('标注名称').fill('灯')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await page.getByLabel('标注形状').selectOption('polygon')
@@ -329,7 +380,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 300))
   const annotatedJob = [...jobs.values()].at(-1)
   assert.equal(annotatedJob.source_asset_id, annotationSource.id)
-  const rendered = { ...annotationSource, id: randomUUID(), kind: 'result' }
+  const rendered = { ...annotationSource, id: randomUUID(), kind: 'result', media_type: 'image/png' }
   assets.set(rendered.id, rendered)
   assetData.set(rendered.id, highRes)
   annotatedJob.results = [rendered]

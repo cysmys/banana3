@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
-from webapp.backend.assets import AssetStore
+from webapp.backend.assets import AssetStore, IMAGE_EXTENSIONS
 from webapp.backend.errors import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -65,28 +65,29 @@ class R2Store:
         return cls(settings, client)
 
     @staticmethod
-    def object_key(owner: str, asset: str, thumbnail: bool) -> str:
-        variant = "thumbnail.jpg" if thumbnail else "image.png"
+    def object_key(owner: str, asset: str, thumbnail: bool, media_type: str = "image/png") -> str:
+        variant = "thumbnail.jpg" if thumbnail else "image" + IMAGE_EXTENSIONS[media_type]
         return f"banana3/assets/{UUID(owner)}/{UUID(asset)}/{variant}"
 
-    def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes) -> None:
+    def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes, media_type: str) -> None:
         with path.open("rb") as original:
-            self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, False),
-                                   Body=original, ContentType="image/png", CacheControl="private, no-store")
+            self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, False, media_type),
+                                   Body=original, ContentType=media_type, CacheControl="private, no-store")
         self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, True),
                                Body=thumbnail, ContentType="image/jpeg", CacheControl="private, no-store")
 
     def delivery_url(self, assets: AssetStore, owner: str, asset: str, *,
                      thumbnail: bool = False, download: bool = False) -> str | None:
         with assets.db.connection() as conn:
-            ready = conn.execute("""SELECT 1 FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
+            ready = conn.execute("""SELECT a.media_type FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
                 WHERE a.id=? AND a.owner_id=? AND r.target=? AND r.ready=1""",
                 (asset, owner, self.settings.target)).fetchone()
         if not ready:
             return None
-        args = {"Bucket": self.settings.bucket, "Key": self.object_key(owner, asset, thumbnail)}
+        media_type = ready["media_type"]
+        args = {"Bucket": self.settings.bucket, "Key": self.object_key(owner, asset, thumbnail, media_type)}
         if download:
-            args["ResponseContentDisposition"] = f'attachment; filename="{UUID(asset)}.png"'
+            args["ResponseContentDisposition"] = f'attachment; filename="{UUID(asset)}{IMAGE_EXTENSIONS[media_type]}"'
         try:
             url = self.client.generate_presigned_url("get_object", Params=args, ExpiresIn=LINK_SECONDS)
         except Exception:
@@ -113,17 +114,17 @@ class R2CopyWorker:
         target = self.store.settings.target
         now = int(time.time())
         with self.assets.db.connection() as conn:
-            row = conn.execute("""SELECT a.owner_id, r.asset_id, r.attempts
+            row = conn.execute("""SELECT a.owner_id, r.asset_id, r.attempts, a.media_type
                 FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
                 WHERE r.target=? AND r.ready=0 AND r.retry_at <= ?
                 ORDER BY r.retry_at, a.created_at, r.asset_id LIMIT 1""", (target, now)).fetchone()
         if not row:
             return False
-        owner, asset, attempts = row
+        owner, asset, attempts, media_type = row
         try:
-            path = self.assets.path(owner, asset)
+            path = self.assets.path(owner, asset, media_type)
             preview = self.assets.thumbnail(owner, asset)
-            self.store.upload(owner, asset, path, preview)
+            self.store.upload(owner, asset, path, preview, media_type)
         except Exception:
             retry_at = int(time.time()) + min(60 * 2 ** min(attempts, 6), 3600)
             with self.assets.db.transaction() as conn:
