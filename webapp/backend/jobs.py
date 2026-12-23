@@ -60,6 +60,7 @@ class GenerationBody(BaseModel):
     mask_asset_id: UUID | None = None
     reference_asset_id: UUID | None = None
     annotations: list[AnnotationBody] = Field(default_factory=list, max_length=20)
+    persist_annotations: bool = True
 
     @model_validator(mode="after")
     def validate_mode(self):
@@ -88,6 +89,20 @@ class JobStore:
     def __init__(self, db: Database, assets: AssetStore, settings: GenerationSettings):
         self.db, self.assets, self.settings = db, assets, settings
 
+    def check_annotation_references(self, owner: str, annotations: list[AnnotationBody]) -> None:
+        for annotation in annotations:
+            if annotation.reference_asset_id:
+                ref = self.assets.get(owner, str(annotation.reference_asset_id))
+                if ref["kind"] == "mask":
+                    raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
+
+    @staticmethod
+    def record_annotations(conn, owner: str, asset_id: str, annotations: list[AnnotationBody]) -> None:
+        payload = json.dumps([item.model_dump(mode="json") for item in annotations], ensure_ascii=False)
+        conn.execute("""INSERT INTO asset_annotations VALUES (?,?,?)
+            ON CONFLICT(asset_id) DO UPDATE SET annotations_json=excluded.annotations_json""",
+            (asset_id, owner, payload))
+
     def submit(self, owner: str, key: str, body: GenerationBody) -> dict:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{16,128}", key or ""):
             raise ServiceError(400, "idempotency_required", "请提供 16 至 128 位 Idempotency-Key")
@@ -95,18 +110,17 @@ class JobStore:
         reference = self.assets.get(owner, str(body.reference_asset_id)) if body.reference_asset_id else None
         if reference and reference["kind"] == "mask":
             raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
-        for annotation in body.annotations:
-            if annotation.reference_asset_id:
-                ref = self.assets.get(owner, str(annotation.reference_asset_id))
-                if ref["kind"] == "mask":
-                    raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
+        self.check_annotation_references(owner, body.annotations)
         mask = self.assets.get(owner, str(body.mask_asset_id)) if body.mask_asset_id else None
         if source and source["kind"] == "mask":
             raise ServiceError(400, "invalid_source", "原图不能使用蒙版资产")
         if mask and (mask["kind"] != "mask" or not source or
                      (mask["width"], mask["height"]) != (source["width"], source["height"])):
             raise ServiceError(400, "invalid_mask", "蒙版须与原图尺寸一致")
-        encoded = json.dumps(body.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        # Keep existing idempotency fingerprints for clients that use the default behavior.
+        excluded = {"persist_annotations"} if body.persist_annotations else set()
+        encoded = json.dumps(body.model_dump(mode="json", exclude=excluded),
+                             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
         with self.db.transaction() as conn:
             existing = conn.execute("SELECT id, fingerprint FROM generation_jobs WHERE owner_id=? AND idempotency_key=?",
@@ -128,11 +142,8 @@ class JobStore:
                     int(time.time()), provider_origin(self.settings.base_url)))
                 if body.mode != "analyze":
                     credits.reserve(conn, owner, job_id)
-                if body.source_asset_id and body.mode == "image_to_image":
-                    conn.execute("""INSERT INTO asset_annotations VALUES (?,?,?)
-                        ON CONFLICT(asset_id) DO UPDATE SET annotations_json=excluded.annotations_json""",
-                        (str(body.source_asset_id), owner, json.dumps(
-                            [a.model_dump(mode="json") for a in body.annotations], ensure_ascii=False)))
+                if body.source_asset_id and body.mode == "image_to_image" and body.persist_annotations:
+                    self.record_annotations(conn, owner, str(body.source_asset_id), body.annotations)
         return self.get(owner, job_id)
 
     def get(self, owner: str, job_id: str) -> dict:
@@ -143,11 +154,16 @@ class JobStore:
                 raise ServiceError(404, "job_not_found", "任务不存在")
             results = [dict(r) for r in conn.execute("""SELECT id, kind, width, height, size_bytes, created_at
                 FROM assets WHERE job_id=? AND owner_id=? ORDER BY created_at, id""", (job_id, owner))]
+            request = json.loads(row["request_json"])
+            source_id = request.get("source_asset_id")
+            source = conn.execute("""SELECT id, kind, width, height, size_bytes, created_at
+                FROM assets WHERE id=? AND owner_id=? AND kind IN ('upload','result')""",
+                (source_id, owner)).fetchone() if source_id else None
         if row["status"] == "running" and row["deadline"] is not None and row["deadline"] <= int(time.time()):
             self.expire()
             return self.get(owner, job_id)
-        request = json.loads(row["request_json"])
-        return {"id": row["id"], "mode": request["mode"], "source_asset_id": request.get("source_asset_id"), "status": row["status"],
+        return {"id": row["id"], "mode": request["mode"], "source_asset_id": source_id,
+                "source_asset": dict(source) if source else None, "status": row["status"],
                 "annotations": request.get("annotations", []), "reference_asset_id": request.get("reference_asset_id"),
                 "prompt": request.get("prompt", ""),
                 "created_at": row["created_at"], "started_at": row["started_at"], "finished_at": row["finished_at"],

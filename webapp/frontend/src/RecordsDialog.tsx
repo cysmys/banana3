@@ -119,7 +119,8 @@ export function RecordsDialog({ tab, session, onClose, onRestore }: RecordsProps
           <option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label>
         <div className={`records-grid ${size}`}>
           {items.map(item => <button key={item.id} className={selected?.id === item.id ? 'chosen' : ''} onClick={() => setSelected(item)}>
-            <img src={thumbnailUrl(item.id)} alt="历史缩略图" loading="lazy" onError={retryLocalImage} /><small>{dateTime(item.created_at)}</small>
+            <img src={thumbnailUrl(item.id)} alt="历史缩略图" loading="lazy" onError={retryLocalImage} />
+            <small>{item.kind === 'upload' ? '上传图片' : '生成结果'} · {dateTime(item.created_at)}</small>
           </button>)}
         </div>
         {selected && <div className="record-preview"><img src={assetUrl(selected.id)} alt="历史图片预览" onError={retryLocalImage} />

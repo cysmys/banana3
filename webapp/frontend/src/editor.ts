@@ -170,6 +170,10 @@ export class CanvasEditor {
     }
     this.finish()
   }
+  loadAnnotations(items: Annotation[]) {
+    this.annotations = clone(items)
+    this.notify()
+  }
   setAnnotations(next: Annotation[]) {
     if (next.length > 20) return
     const before = clone(this.annotations), after = clone(next)

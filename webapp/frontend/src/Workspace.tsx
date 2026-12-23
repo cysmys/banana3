@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
-import { emptyEditor, type EditorState, type Shape } from './editor'
+import { emptyEditor, type Annotation, type EditorState, type Shape } from './editor'
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
 import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
@@ -73,6 +73,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [asset, setAsset] = useState<Asset | null>(null)
   const [mask, setMask] = useState<Asset | null>(null)
   const [editor, setEditor] = useState<EditorState>(emptyEditor)
+  const [annotationLoad, setAnnotationLoad] = useState<{ id: string; state: 'ready' | 'failed' } | null>(null)
+  const [annotationRetry, setAnnotationRetry] = useState(0)
+  const [annotationSaves, setAnnotationSaves] = useState<Record<string, 'saving' | 'failed'>>({})
   const [toolMode, setToolMode] = useState<Tool>('select')
   const [shape, setShape] = useState<Shape>('rect')
   const [brushSize, setBrushSize] = useState(32)
@@ -97,6 +100,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const autoRevision = useRef(0)
   const editorState = useRef(editor)
   editorState.current = editor
+  const annotationDrafts = useRef(new Map<string, Annotation[]>())
+  const annotationWrites = useRef(new Map<string, Promise<void>>())
   const editorHandle = useRef<EditorHandle>(null)
   const uploadedMask = useRef<{ revision: number; asset: Asset } | null>(null)
   const mounted = useRef(true)
@@ -132,22 +137,63 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     const timer = window.setTimeout(() => setQuotaNotice(false), 10000)
     return () => window.clearTimeout(timer)
   }, [quotaNotice])
+  function persistAnnotations(assetId: string, annotations: Annotation[]) {
+    annotationDrafts.current.set(assetId, annotations)
+    setAnnotationSaves(current => ({ ...current, [assetId]: 'saving' }))
+    const queued = annotationWrites.current.get(assetId) ?? Promise.resolve()
+    const write = queued.then(async () => {
+      if (annotationDrafts.current.get(assetId) !== annotations) return
+      try {
+        await apiRequest(`/assets/${assetId}/annotations`, { method: 'PATCH', csrf, body: { annotations } })
+        if (annotationDrafts.current.get(assetId) !== annotations) return
+        annotationDrafts.current.delete(assetId)
+        if (mounted.current) setAnnotationSaves(current => {
+          const next = { ...current }; delete next[assetId]; return next
+        })
+      } catch {
+        if (mounted.current && annotationDrafts.current.get(assetId) === annotations) {
+          setAnnotationSaves(current => ({ ...current, [assetId]: 'failed' }))
+        }
+      }
+    }).finally(() => {
+      if (annotationWrites.current.get(assetId) === write) annotationWrites.current.delete(assetId)
+    })
+    annotationWrites.current.set(assetId, write)
+    return write
+  }
   useEffect(() => {
+    setAnnotationLoad(null)
     if (!asset) return
+    const assetId = asset.id
+    const draft = annotationDrafts.current.get(assetId)
+    if (draft) {
+      editorHandle.current?.loadAnnotations(draft)
+      setAnnotationLoad({ id: assetId, state: 'ready' })
+      return
+    }
     const controller = new AbortController()
-    apiRequest<{ annotations: HistoryItem['metadata']['annotations'] }>(
-      `/assets/${asset.id}/annotations`, { authenticated: true, signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) editorHandle.current?.loadAnnotations(data.annotations ?? []) })
-      .catch(() => { /* Keep the image usable if annotation loading fails. */ })
+    apiRequest<{ annotations: Annotation[] }>(
+      `/assets/${assetId}/annotations`, { authenticated: true, signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return
+        editorHandle.current?.loadAnnotations(data.annotations)
+        setAnnotationLoad({ id: assetId, state: 'ready' })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAnnotationLoad({ id: assetId, state: 'failed' })
+      })
     return () => controller.abort()
-  }, [asset?.id])
-  const dirty = editor.hasMask || editor.annotations.length > 0
+  }, [asset?.id, annotationRetry])
+  const annotationReady = !!asset && annotationLoad?.id === asset.id && annotationLoad.state === 'ready'
+  const annotationSave = asset ? annotationSaves[asset.id] : undefined
+  const dirty = editor.hasMask || !!annotationSave
+  const pageDirty = editor.hasMask || Object.keys(annotationSaves).length > 0
   useEffect(() => {
-    if (!dirty) return
+    if (!pageDirty) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  }, [pageDirty])
 
   const remember = useCallback((key: string | null) => {
     setPending(key); writePending(userId, key)
@@ -211,23 +257,18 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
 
   function selectAsset(next: Asset) {
     if (asset?.id === next.id) return true
-    if ((editor.hasMask || editor.annotations.length) && !window.confirm('切换原图会清除当前画布编辑，是否继续？')) return false
+    if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要切换图片吗？')) return false
     autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null); setPresetStyle(null)
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection([]); setMode('image_to_image'); setError('')
     return true
   }
   function restore(item: HistoryItem) {
-    if (asset?.id === item.id && dirty && !window.confirm('恢复参数会替换当前标注，是否继续？')) return
     if (!selectAsset(item)) return
     const meta = item.metadata
     setPrompt(meta.prompt ?? '')
     if (meta.aspect_ratio && ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '原图比例'].includes(meta.aspect_ratio)) setRatio(meta.aspect_ratio)
     if (meta.resolution && ['1K', '2K', '4K'].includes(meta.resolution)) setResolution(meta.resolution)
     setMode('image_to_image'); setToolMode('select')
-    if (asset?.id === item.id) {
-      void apiRequest<{ annotations: HistoryItem['metadata']['annotations'] }>(`/assets/${item.id}/annotations`, { authenticated: true })
-        .then(data => editorHandle.current?.loadAnnotations(data.annotations ?? []))
-    }
     setRecordsTab(null)
   }
   function changeMode(next: Mode) {
@@ -236,7 +277,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (next === 'upscale' && resolution === '1K') setResolution('2K')
   }
   function clearCanvas(resetPrompt = false) {
-    if ((editor.hasMask || editor.annotations.length) && !window.confirm('清空画布会丢弃当前编辑，是否继续？')) return
+    if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要清空画布吗？')) return
     autoSelect.current = null; uploadedMask.current = null
     setAsset(null); setMask(null); setMode('text_to_image'); setError('')
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection([])
@@ -288,6 +329,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     submitLock.current = true; setBusy(true); setError('')
     const revision = editorState.current.revision
     try {
+      if (body.mode === 'image_to_image' && body.source_asset_id) {
+        await annotationWrites.current.get(body.source_asset_id)
+        if (annotationDrafts.current.has(body.source_asset_id)) throw new Error('原图标注尚未保存，请重试保存后再生图。')
+      }
       if (localMask) {
         if (uploadedMask.current?.revision !== revision) {
           const file = await editorHandle.current?.exportMask()
@@ -326,18 +371,23 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       setError('请输入提示词。'); return
     }
     if (mode !== 'text_to_image' && !asset) { setError('请先打开或选择原图。'); return }
+    if (mode === 'image_to_image' && !annotationReady) { setError('请先载入原图标注。'); return }
     if (mode === 'inpaint' && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
     const body: JobInput = { mode, prompt: prompt.trim(), aspect_ratio: ratio, resolution }
     if (promptStyle) { body.prompt_style_name = promptStyle.name; body.prompt_style_prompt = promptStyle.prompt }
     if (presetStyle && mode === 'image_to_image') { body.style_name = presetStyle.name; body.style_prompt = presetStyle.prompt }
     if (mode !== 'text_to_image' && asset) body.source_asset_id = asset.id
     if (mode === 'inpaint' && !editor.hasMask && mask) body.mask_asset_id = mask.id
-    if (mode === 'image_to_image' && editor.annotations.length) body.annotations = editor.annotations
+    if (mode === 'image_to_image') {
+      body.annotations = editor.annotations
+      body.persist_annotations = false
+    }
     await queue(body, mode === 'inpaint' && editor.hasMask)
   }
 
   function chooseTool(next: Tool) {
     if (!asset && next !== 'select') { setError('请先打开或选择原图。'); return }
+    if (next === 'annotate' && !annotationReady) { setError('请先载入原图标注。'); return }
     setToolMode(next); setError('')
     if (next === 'brush' || next === 'eraser') { setMode('inpaint'); setPresetStyle(null) }
     if (next === 'annotate') setMode('image_to_image')
@@ -405,7 +455,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       <section className="viewport">
         <CanvasViewport key={asset?.id ?? 'empty'} ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
           uploadReference={uploadReference}
-          brushSize={brushSize} onEditorChange={setEditor} onError={setError} regions={analysis}
+          brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
+          onError={setError} regions={analysis}
           onOpen={() => fileInput.current?.click()} onDropFile={file => void upload(file, 'upload')} />
         <aside className="toolstrip" aria-label="画布工具">
           {tool('select', '选择与平移', () => chooseTool('select'), toolMode === 'select')}
@@ -465,12 +516,24 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
             <div className="bar-spacer" />
             <button className="generate" disabled={generating || uploading || !!pending ||
+              (mode === 'image_to_image' && !!asset && !annotationReady) ||
               (quota?.available_cny !== undefined && quota.price_cny !== undefined && Number(quota.available_cny) < Number(quota.price_cny))}>
               {generating ? '正在生成' : '生图'}</button>
           </div>
           {mode !== 'text_to_image' && <div className="source-note">{asset ? `原图 ${asset.width} × ${asset.height}` : '请先打开原图'}
             {mode === 'inpaint' && (editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
             {mode === 'image_to_image' && !!editor.annotations.length && ` · ${editor.annotations.length} 个空间标注`}</div>}
+          {asset && annotationLoad?.id === asset.id && annotationLoad.state === 'failed' &&
+            <div className="pending-notice" role="alert">原图标注读取失败。
+              <button type="button" className="secondary" onClick={() => {
+                setError(''); setAnnotationRetry(value => value + 1)
+              }}>重新读取标注</button></div>}
+          {annotationSave === 'saving' && <div className="source-note" role="status">正在保存原图标注…</div>}
+          {asset && annotationSave === 'failed' && <div className="pending-notice" role="alert">原图标注尚未保存。
+            <button type="button" className="secondary" onClick={() => {
+              const draft = annotationDrafts.current.get(asset.id)
+              if (draft) void persistAnnotations(asset.id, draft)
+            }}>重试保存</button></div>}
           {editor.warning && <p className="error console-error" role="status">{editor.warning}</p>}
           {error && <p className="error console-error" role="alert">{error}</p>}
           {pending && !busy && <div className="pending-notice">上次提交结果未确认。
@@ -510,7 +573,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
                 <img src={thumbnailUrl(item.id)} alt="生成结果" loading="lazy" decoding="async" onError={retryLocalImage} />
                 <small>{item.width} × {item.height}{job.prompt && <span className="job-prompt">{job.prompt}</span>}</small>
               </button>{job.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
-                onClick={() => setPrompt(job.prompt ?? '')}><Icon name="copy" /></button>}</div>)}
+                onClick={() => setPrompt(job.prompt ?? '')}><Icon name="copy" /></button>}
+                {job.source_asset && <button type="button" className="secondary thumb-source"
+                  onClick={() => { if (job.source_asset) selectAsset(job.source_asset) }}>查看原图</button>}
+              </div>)}
             </div>
             {!jobs.length && !pollError && <p className="rail-empty">生成的图片将在这里显示。</p>}
           </div>

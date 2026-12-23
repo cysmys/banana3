@@ -156,6 +156,7 @@
 .thumb-list { display: grid; gap: 5px; --thumb: 58px; }
 .thumb-card { position: relative; min-width: 0; }
 .thumb-card .thumb { width: 100%; padding-right: 27px; }
+.workbench .thumb-source { margin-top: 4px; padding: 4px 9px; font-size: 12px; }
 .workbench .copy-prompt {
   position: absolute; top: 3px; right: 3px; width: 23px; height: 23px; padding: 4px;
   border: 0; border-radius: 5px; background: var(--raised); color: var(--muted);

@@ -6,11 +6,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import current_session, mutation_session
 from webapp.backend.errors import ServiceError
-from webapp.backend.jobs import GenerationBody
+from webapp.backend.jobs import AnnotationBody, GenerationBody
 
 router = APIRouter(prefix="/api")
 
@@ -98,6 +99,24 @@ def asset_annotations(asset_id: UUID, request: Request, actor: SessionUser = Dep
             if annotations:
                 return {"annotations": annotations}
     return {"annotations": []}
+
+
+class AssetAnnotationsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    annotations: list[AnnotationBody] = Field(max_length=20)
+
+
+@router.patch("/assets/{asset_id}/annotations")
+def save_asset_annotations(asset_id: UUID, body: AssetAnnotationsBody, request: Request,
+                           actor: SessionUser = Depends(mutation_session)):
+    jobs = request.app.state.jobs
+    asset = jobs.assets.get(actor.user_id, str(asset_id))
+    if asset["kind"] == "mask":
+        raise ServiceError(400, "invalid_source", "蒙版不能保存空间标注")
+    jobs.check_annotation_references(actor.user_id, body.annotations)
+    with jobs.db.transaction() as conn:
+        jobs.record_annotations(conn, actor.user_id, str(asset_id), body.annotations)
+    return {"saved": True}
 
 
 @router.post("/jobs", status_code=202)

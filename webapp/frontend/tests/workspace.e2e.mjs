@@ -18,6 +18,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const admin = { id: randomUUID(), username: 'admin', role: 'admin', enabled: true, created_at: 1 }
 const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1 }
 const assets = new Map(), assetData = new Map(), jobs = new Map(), keys = new Map()
+const savedAnnotations = new Map()
 const submittedBodies = []
 const usageRanges = []
 let threshold = '20.00'
@@ -95,13 +96,23 @@ const api = httpServer(async (req, res) => {
     const id = path.split('/')[3]
     res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(assetData.get(id) ?? png)
   }
+  const annotationRoute = path.match(/^\/api\/assets\/([^/]+)\/annotations$/)
+  if (annotationRoute) {
+    const id = annotationRoute[1]
+    if (req.method === 'PATCH') {
+      savedAnnotations.set(id, JSON.parse(body).annotations)
+      return json(res, 200, { saved: true })
+    }
+    return json(res, 200, { annotations: savedAnnotations.get(id) ?? [] })
+  }
   if (path === '/api/jobs' && req.method === 'POST') {
     const key = req.headers['idempotency-key']
     if (keys.has(key)) return json(res, 202, { job: jobs.get(keys.get(key)) })
     const input = JSON.parse(body)
     submittedBodies.push(input)
     const job = { id: randomUUID(), mode: input.mode, status: 'running', created_at: Date.now() / 1000,
-      started_at: null, finished_at: null, error_code: null, results: [], source_asset_id: input.source_asset_id }
+      started_at: null, finished_at: null, error_code: null, results: [], source_asset_id: input.source_asset_id,
+      source_asset: assets.get(input.source_asset_id) ?? null }
     submitted++; keys.set(key, job.id); jobs.set(job.id, job)
     if (uncertain) { uncertain = false; return json(res, 503, { error: { message: '模拟连接异常' } }) }
     return json(res, 202, { job })
@@ -313,9 +324,16 @@ try {
   await page.getByLabel('标注名称').fill('地毯')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await stroke(.34, .61, .37, .64)
+  const annotationSource = assets.get(submittedBodies.at(-1).source_asset_id)
   await page.getByRole('button', { name: '生图', exact: true }).click()
   await new Promise(resolve => setTimeout(resolve, 300))
-  ;[...jobs.values()].at(-1).status = 'succeeded'
+  const annotatedJob = [...jobs.values()].at(-1)
+  assert.equal(annotatedJob.source_asset_id, annotationSource.id)
+  const rendered = { ...annotationSource, id: randomUUID(), kind: 'result' }
+  assets.set(rendered.id, rendered)
+  assetData.set(rendered.id, highRes)
+  annotatedJob.results = [rendered]
+  annotatedJob.status = 'succeeded'
   await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
   const annotations = submittedBodies.at(-1).annotations
   assert.deepEqual(annotations.map(a => a.shape), ['rect', 'ellipse', 'polygon'])
@@ -323,6 +341,15 @@ try {
   assert.ok(Math.abs(annotations[0].xmin - .525) < .015)
   assert.ok(Math.abs(annotations[0].xmax - .70) < .015)
   assert.ok(annotations[2].points[0][0] > .25)
+  assert.deepEqual(savedAnnotations.get(annotationSource.id), annotations)
+  assert.equal(savedAnnotations.has(rendered.id), false)
+  const annotatedCard = page.locator('.thumb-card').filter({ has: page.locator(`img[src*="${rendered.id}"]`) })
+  await annotatedCard.getByRole('button', { name: '查看原图' }).click()
+  await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
+  assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), new RegExp(annotationSource.id))
+  await page.reload()
+  await annotatedCard.getByRole('button', { name: '查看原图' }).click()
+  await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   await page.getByRole('button', { name: '智能分析' }).click()
   await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
   const analysisJob = [...jobs.values()].at(-1)
@@ -336,7 +363,7 @@ try {
   await page.getByRole('button', { name: '修改密码' }).click()
   await page.getByRole('heading', { name: '修改密码' }).waitFor()
   await page.getByRole('button', { name: '返回工作台' }).click()
-  await page.locator('.thumb').waitFor()
+  await page.locator('.thumb').first().waitFor()
   assert.ok(await alphaAt(.15, .15))
   await page.getByRole('button', { name: '历史记录', exact: true }).click()
   const historyDialog = page.getByRole('dialog', { name: '历史记录' })

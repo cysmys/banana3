@@ -100,10 +100,34 @@ def test_annotations_belong_to_source(auth_app, bootstrap_password):
         login = client.post("/api/auth/login", headers={"Origin": "http://testserver"},
                             json={"username": "admin", "password": bootstrap_password}).json()
         owner = login["user"]["id"]
+        headers = {"Origin": "http://testserver", "X-CSRF-Token": login["csrf_token"]}
         source = auth_app.state.assets.save(owner, buffer.getvalue(), "upload")
         other = auth_app.state.assets.save(owner, buffer.getvalue(), "upload")
         body = GenerationBody(mode="image_to_image", source_asset_id=source["id"],
                               annotations=[{"xmin": .1, "ymin": .1, "xmax": .5, "ymax": .5}])
-        auth_app.state.jobs.submit(owner, uuid4().hex, body)
-        assert len(client.get(f"/api/assets/{source['id']}/annotations").json()["annotations"]) == 1
+        job = auth_app.state.jobs.submit(owner, uuid4().hex, body)
+        assert job["source_asset"]["id"] == source["id"]
+        path = f"/api/assets/{source['id']}/annotations"
+        assert len(client.get(path).json()["annotations"]) == 1
+        updated = {"xmin": .2, "ymin": .2, "xmax": .6, "ymax": .6, "name": "吊灯",
+                   "reference_asset_id": other["id"]}
+        assert client.patch(path, json={"annotations": [updated]}).status_code == 403
+        assert client.patch(path, headers=headers, json={"annotations": [updated]}).status_code == 200
+        auth_app.state.jobs.submit(owner, uuid4().hex, body.model_copy(update={"persist_annotations": False}))
+        stored = client.get(path).json()["annotations"]
+        assert stored[0]["name"] == "吊灯" and stored[0]["reference_asset_id"] == other["id"]
+        assert client.patch(path, headers=headers, json={"annotations": []}).status_code == 200
+        assert client.get(path).json() == {"annotations": []}
+        assert any(item["id"] == source["id"] for item in client.get("/api/history").json()["items"])
         assert client.get(f"/api/assets/{other['id']}/annotations").json()["annotations"] == []
+
+        credentials = {"username": "otherartist", "password": "test-only-password"}
+        assert client.post("/api/admin/users", headers=headers, json=credentials).status_code == 201
+        with TestClient(auth_app) as other_client:
+            login = other_client.post("/api/auth/login", headers={"Origin": "http://testserver"}, json=credentials).json()
+            other_headers = {"Origin": "http://testserver", "X-CSRF-Token": login["csrf_token"]}
+            assert other_client.get(path).status_code == 404
+            assert other_client.patch(path, headers=other_headers, json={"annotations": []}).status_code == 404
+            own = auth_app.state.assets.save(login["user"]["id"], buffer.getvalue(), "upload")
+            assert other_client.patch(f"/api/assets/{own['id']}/annotations", headers=other_headers,
+                                      json={"annotations": [updated]}).status_code == 404

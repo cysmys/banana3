@@ -14,6 +14,7 @@ export interface EditorHandle {
 interface Props {
   asset: Asset | null; onOpen: () => void; onDropFile: (file: File) => void
   tool: Tool; shape: Shape; brushSize: number; onEditorChange: (state: EditorState) => void
+  onAnnotationsChange: (assetId: string, items: Annotation[]) => void
   onError: (message: string) => void; regions: Region[]
   uploadReference: (file: File) => Promise<string | null>
 }
@@ -23,7 +24,7 @@ type Drag = { id: number; kind: 'pan'; x: number; y: number } |
   { id: number; kind: 'annotation'; index: number; start: Point; original: Annotation; handle: number }
 
 export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasViewport(
-  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onError, regions, uploadReference }, ref,
+  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, uploadReference }, ref,
 ) {
   const stage = useRef<HTMLDivElement>(null)
   const maskCanvas = useRef<HTMLCanvasElement>(null)
@@ -42,8 +43,9 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   const space = useRef(false)
   const drag = useRef<Drag | null>(null)
   const polygonRef = useRef<Point[]>([])
-  const callbacks = useRef({ onEditorChange, onError })
-  callbacks.current = { onEditorChange, onError }
+  const loadingAnnotations = useRef(false)
+  const callbacks = useRef({ onEditorChange, onAnnotationsChange, onError })
+  callbacks.current = { onEditorChange, onAnnotationsChange, onError }
   const apply = useCallback((next: View) => { viewRef.current = next; setView(next) }, [])
   const fit = useCallback(() => {
     if (asset && stage.current) apply(fitView(stage.current.getBoundingClientRect(), asset))
@@ -52,9 +54,15 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     setImageError(false); setSelected(-1); setPreview(null); setPolygon([]); polygonRef.current = []
     setAnnotations([]); fit()
     if (!asset || !maskCanvas.current) return
+    let previousAnnotations = '[]'
     const instance = new CanvasEditor(maskCanvas.current, asset.width, asset.height, state => {
       setAnnotations(state.annotations)
       callbacks.current.onEditorChange(state)
+      const serialized = JSON.stringify(state.annotations)
+      if (serialized !== previousAnnotations && !loadingAnnotations.current) {
+        callbacks.current.onAnnotationsChange(asset.id, state.annotations)
+      }
+      previousAnnotations = serialized
     })
     editor.current = instance
     callbacks.current.onEditorChange(instance.state())
@@ -73,7 +81,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     clearMask: () => editor.current?.clearMask(),
     exportMask: async () => editor.current?.exportMask() ?? null,
     addRegions: items => editor.current?.addRegions(items),
-    loadAnnotations: items => editor.current?.setAnnotations(items),
+    loadAnnotations: items => {
+      loadingAnnotations.current = true
+      try { editor.current?.loadAnnotations(items) } finally { loadingAnnotations.current = false }
+    },
     deleteSelected,
   }))
   useEffect(() => {
@@ -271,12 +282,16 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
         src={thumbnailUrl(annotations[selected].reference_asset_id!)} alt="此标注参考图" onError={retryLocalImage} />}
       <input ref={referenceInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
         const file = event.target.files?.[0]; event.target.value = ''
-        const index = selected, original = annotations[index]
+        const index = selected, original = annotations[index], instance = editor.current
         if (file && original) void uploadReference(file).then(id => {
-          if (!id) return
-          const next = annotations.slice()
+          if (!id || !instance || instance !== editor.current) return
+          const next = instance.state().annotations
+          if (JSON.stringify(next[index]) !== JSON.stringify(original)) {
+            callbacks.current.onError('标注在上传期间发生变化，请为该标注重新选择参考图。')
+            return
+          }
           next[index] = { ...original, reference_asset_id: id }
-          editor.current?.setAnnotations(next)
+          instance.setAnnotations(next)
         })
       }} />
       <button type="button" className="secondary" onClick={() => referenceInput.current?.click()}>

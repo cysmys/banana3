@@ -23,6 +23,7 @@ export interface Job {
   finished_at: number | null
   error_code: string | null
   source_asset_id?: string | null
+  source_asset?: Asset | null
   results: Asset[]
   analysis?: Region[] | null
   annotations?: Annotation[]
@@ -36,6 +37,7 @@ export interface JobInput {
   source_asset_id?: string
   mask_asset_id?: string
   annotations?: Annotation[]
+  persist_annotations?: boolean
   reference_asset_id?: string
   prompt_style_name?: string
   prompt_style_prompt?: string
