@@ -2,6 +2,7 @@
 /config.json
 /.env
 /.env.*
+/*.key
 
 # Generated images and local history (can become very large)
 /outputs/

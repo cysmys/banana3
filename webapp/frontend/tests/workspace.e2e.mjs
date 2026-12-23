@@ -24,6 +24,10 @@ let threshold = '20.00'
 let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
+const styleCatalogs = {
+  prompt: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
+  preset: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
+}
 function json(res, status, value, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json', ...headers })
   res.end(JSON.stringify(value))
@@ -41,9 +45,18 @@ const api = httpServer(async (req, res) => {
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
   if (!role) return json(res, 401, { error: { code: 'unauthenticated' } })
   if (path === '/api/auth/session') return json(res, 200, { user: role === 'admin' ? admin : user, csrf_token: 'mock-csrf' })
-  if (path === '/api/styles/prompt' || path === '/api/styles/preset') return json(res, 200, {
-    styles: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
-  })
+  const styleRoute = path.match(/^\/api\/(admin\/)?styles\/(prompt|preset)(?:\/(\d+))?$/)
+  if (styleRoute) {
+    const [, adminOnly, kind, index] = styleRoute
+    const catalog = styleCatalogs[kind]
+    if (adminOnly && role !== 'admin') return json(res, 403, {})
+    if (req.method === 'GET') return json(res, 200, { styles: catalog })
+    const { preview_base64, ...fields } = JSON.parse(body)
+    const position = index === undefined ? catalog.length : Number(index)
+    const style = { ...fields, index: position, has_preview: !!preview_base64 }
+    catalog[position] = style
+    return json(res, req.method === 'POST' ? 201 : 200, { style })
+  }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
   if (path === '/api/admin/credits/price') return json(res, 200, { price_cny: '0.40' })
   if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56' })
@@ -133,6 +146,20 @@ try {
   await navigation.getByRole('button', { name: '计费设置' }).click()
   await adminPage.getByLabel('每次成功生图费用（元）').waitFor()
   assert.equal(Number(await adminPage.getByLabel('每次成功生图费用（元）').inputValue()), .4)
+  await navigation.getByRole('button', { name: '生成风格库' }).click()
+  await adminPage.getByRole('button', { name: '编辑 测试风格' }).click()
+  await adminPage.getByLabel('风格提示词').fill('更新后的生成提示词')
+  await adminPage.getByRole('button', { name: '保存风格' }).click()
+  await adminPage.getByText('风格已保存。').waitFor()
+  assert.equal(styleCatalogs.prompt[0].prompt, '更新后的生成提示词')
+  await navigation.getByRole('button', { name: '转换风格库' }).click()
+  await adminPage.getByRole('button', { name: '新增风格' }).click()
+  await adminPage.getByLabel('风格名称').fill('新增转换风格')
+  await adminPage.getByLabel('风格提示词').fill('保留原图构图')
+  await adminPage.getByLabel('上传缩略图').setInputFiles({ name: 'preview.png', mimeType: 'image/png', buffer: png })
+  await adminPage.getByRole('button', { name: '保存风格' }).click()
+  await adminPage.getByText('风格已新增。').waitFor()
+  assert.equal(styleCatalogs.preset[1].has_preview, true)
   await navigation.getByRole('button', { name: '个人偏好' }).click()
   await adminPage.getByRole('button', { name: '保存个人偏好' }).waitFor()
   await navigation.getByRole('button', { name: '修改密码' }).click()

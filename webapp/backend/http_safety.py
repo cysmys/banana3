@@ -2,6 +2,9 @@
 
 from starlette.responses import JSONResponse
 
+MAX_STYLE_PREVIEW_BYTES = 5 * 1024 * 1024
+MAX_STYLE_PREVIEW_BASE64 = 4 * ((MAX_STYLE_PREVIEW_BYTES + 2) // 3)
+
 
 class BodyLimitMiddleware:
     def __init__(self, app, upload_limit: int):
@@ -11,7 +14,10 @@ class BodyLimitMiddleware:
         if scope["type"] != "http" or not scope["path"].startswith("/api/"):
             return await self.app(scope, receive, send)
         upload = scope["path"] == "/api/assets" and scope["method"] == "POST"
+        style_edit = scope["path"].startswith("/api/admin/styles/") and scope["method"] in ("POST", "PATCH")
         limit = self.upload_limit if upload else 128 * 1024
+        if style_edit:
+            limit += MAX_STYLE_PREVIEW_BASE64
         headers = dict(scope["headers"])
         try:
             length = int(headers.get(b"content-length", b"0"))

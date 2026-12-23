@@ -1,31 +1,70 @@
+import base64
+import io
 import json
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from webapp.backend import style_library
 from webapp.backend.jobs import GenerationBody
 
 
-def test_style_libraries_are_authenticated_and_read_only(auth_app, bootstrap_password, tmp_path, monkeypatch):
+def test_style_catalog_import_edit_and_permissions(auth_app, bootstrap_password, tmp_path, monkeypatch):
     monkeypatch.setattr(style_library, "PROJECT_ROOT", tmp_path)
     root = tmp_path / "prompt_styles"
     root.mkdir()
-    (root / "preview.jpg").write_bytes(b"preview")
+    preview = root / "preview.jpg"
+    Image.new("RGB", (1200, 600), "red").save(preview)
+    original_preview = preview.read_bytes()
     (root / "styles.json").write_text(json.dumps({"styles": [
         {"name": "风格", "prompt": "提示", "image": "preview.jpg"},
         {"name": "越界", "prompt": "提示", "image": "../outside.jpg"},
     ]}), encoding="utf-8")
     (tmp_path / "outside.jpg").write_bytes(b"private")
+    original_catalog = (root / "styles.json").read_bytes()
+    preset = tmp_path / "style_presets"
+    preset.mkdir()
+    (preset / "styles.json").write_text(json.dumps({"styles": [{"name": "转换", "prompt": "保留布局"}]}), encoding="utf-8")
+    origin = {"Origin": "http://testserver"}
+    image = io.BytesIO()
+    Image.new("RGBA", (500, 250), "blue").save(image, format="PNG")
+    replacement = base64.b64encode(image.getvalue()).decode()
     with TestClient(auth_app) as client:
         assert client.get("/api/styles/prompt").status_code == 401
         response = client.post("/api/auth/login", headers={"Origin": "http://testserver"},
                                json={"username": "admin", "password": bootstrap_password})
         assert response.status_code == 200
-        choices = client.get("/api/styles/prompt").json()["styles"]
+        headers = {**origin, "X-CSRF-Token": response.json()["csrf_token"]}
+        choices = client.get("/api/admin/styles/prompt").json()["styles"]
         assert choices[0]["has_preview"] and not choices[1]["has_preview"]
-        assert client.get("/api/styles/prompt/0/preview").content == b"preview"
+        original_web_preview = client.get("/api/styles/prompt/0/preview").content
+        assert Image.open(io.BytesIO(original_web_preview)).size == (800, 400)
         assert client.get("/api/styles/prompt/1/preview").status_code == 404
-    assert (root / "styles.json").exists() and (tmp_path / "outside.jpg").read_bytes() == b"private"
+        item = {"name": "现代风格", "category": "客厅", "prompt": "新增提示词", "preview_base64": replacement}
+        assert client.patch("/api/admin/styles/prompt/0", headers=origin, json=item).status_code == 403
+        invalid = {**item, "preview_base64": "aW52YWxpZA=="}
+        assert client.patch("/api/admin/styles/prompt/0", headers=headers, json=invalid).status_code == 415
+        assert client.get("/api/styles/prompt").json()["styles"] == choices
+        assert client.patch("/api/admin/styles/prompt/0", headers=headers, json=item).status_code == 200
+        edited_preview = client.get("/api/styles/prompt/0/preview")
+        assert edited_preview.headers["content-type"] == "image/jpeg"
+        assert Image.open(io.BytesIO(edited_preview.content)).size == (500, 250)
+        assert client.get("/api/styles/prompt").json()["styles"][0]["prompt"] == item["prompt"]
+        assert client.get("/api/styles/preset").json()["styles"][0]["name"] == "转换"
+        created = client.post("/api/admin/styles/preset", headers=headers, json=item)
+        assert created.status_code == 201 and created.json()["style"]["index"] == 1
+        credentials = {"username": "artist", "password": "test-only-password"}
+        assert client.post("/api/admin/users", headers=headers, json=credentials).status_code == 201
+        with TestClient(auth_app) as ordinary:
+            login = ordinary.post("/api/auth/login", headers=origin, json=credentials)
+            assert login.status_code == 200
+            ordinary_headers = {**origin, "X-CSRF-Token": login.json()["csrf_token"]}
+            assert ordinary.get("/api/styles/preset").json()["styles"][1]["name"] == item["name"]
+            assert ordinary.get("/api/admin/styles/preset").status_code == 403
+            assert ordinary.post("/api/admin/styles/preset", headers=ordinary_headers, json=item).status_code == 403
+    assert (root / "styles.json").read_bytes() == original_catalog
+    assert preview.read_bytes() == original_preview
+    assert (tmp_path / "outside.jpg").read_bytes() == b"private"
 
 
 def test_style_only_generation_is_valid():

@@ -5,6 +5,7 @@ import { Workspace } from './Workspace'
 import { CreditPanel } from './CreditPanel'
 import { AdminServiceSettings, PreferenceForm } from './SettingsDialog'
 import { RecordsDialog } from './RecordsDialog'
+import { StyleAdmin } from './StyleAdmin'
 import './styles.css'
 
 function message(error: unknown): string {
@@ -193,6 +194,7 @@ function UserAdmin({ session }: { session: Session }) {
 
 const adminSections = {
   users: '用户管理', provider: '服务配置', billing: '计费设置',
+  promptStyles: '生成风格库', presetStyles: '转换风格库',
   preferences: '个人偏好', password: '修改密码', legacy: '桌面数据导入',
 } as const
 type AdminSection = keyof typeof adminSections
@@ -223,6 +225,8 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
               <AdminServiceSettings key={section} session={session} section={section} />}
             {section === 'preferences' &&
               <PreferenceForm session={session} />}
+            {(section === 'promptStyles' || section === 'presetStyles') &&
+              <StyleAdmin key={section} kind={section === 'promptStyles' ? 'prompt' : 'preset'} session={session} />}
             {section === 'legacy' && <RecordsDialog tab="legacy" session={session} />}
           </section>}
       </div>

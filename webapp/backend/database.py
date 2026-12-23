@@ -124,6 +124,17 @@ MIGRATIONS = (
             INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
             VALUES (NEW.id,'initial',2000,2000,NEW.created_at); END""",
     ),
+    (
+        """CREATE TABLE style_catalogs (
+            kind TEXT PRIMARY KEY CHECK(kind IN ('prompt','preset'))
+        )""",
+        """CREATE TABLE web_styles (
+            kind TEXT NOT NULL REFERENCES style_catalogs(kind),
+            position INTEGER NOT NULL CHECK(position >= 0),
+            name TEXT NOT NULL, category TEXT NOT NULL, prompt TEXT NOT NULL, preview BLOB,
+            PRIMARY KEY (kind, position)
+        )""",
+    ),
 )
 
 
