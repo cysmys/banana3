@@ -1,4 +1,5 @@
 import { apiRequest } from './api'
+import type { SyntheticEvent } from 'react'
 import type { Annotation } from './editor'
 
 export type Mode = 'text_to_image' | 'image_to_image' | 'inpaint' | 'upscale'
@@ -49,7 +50,16 @@ export const statusLabels: Record<JobStatus, string> = {
 }
 export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running'
 export const assetUrl = (id: string) => `/api/assets/${encodeURIComponent(id)}/content`
+export const assetDownloadUrl = (id: string) => `${assetUrl(id)}?download=true`
 export const thumbnailUrl = (id: string) => `/api/assets/${encodeURIComponent(id)}/thumbnail`
+export function retryLocalImage(event: SyntheticEvent<HTMLImageElement>) {
+  const img = event.currentTarget
+  const url = new URL(img.src)
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/assets/') || url.searchParams.has('local')) return false
+  url.searchParams.set('local', 'true')
+  img.src = url.href
+  return true
+}
 export const uploadAsset = async (file: File, kind: 'upload' | 'mask', csrf: string) =>
   (await apiRequest<{ asset: Asset }>(`/assets?kind=${kind}`, { method: 'POST', file, csrf })).asset
 export const submitJob = async (body: JobInput, csrf: string, idempotencyKey: string) =>

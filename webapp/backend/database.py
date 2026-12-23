@@ -135,6 +135,14 @@ MIGRATIONS = (
             PRIMARY KEY (kind, position)
         )""",
     ),
+    (
+        """CREATE TABLE r2_asset_copies (
+            asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+            target TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1)),
+            attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
+        )""",
+        "CREATE INDEX r2_pending_copies ON r2_asset_copies(target, ready, retry_at)",
+    ),
 )
 
 

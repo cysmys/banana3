@@ -149,9 +149,9 @@ def run_claimed(job: dict, jobs: JobStore, assets: AssetStore, provider) -> None
                 pass
 
 
-def _child_run(web: WebSettings, config: GenerationSettings, job: dict) -> None:
+def _child_run(web: WebSettings, config: GenerationSettings, job: dict, r2_target: str | None = None) -> None:
     db = Database(web.data_dir / "accounts.sqlite3")
-    assets = AssetStore(db, web.data_dir / "assets", config)
+    assets = AssetStore(db, web.data_dir / "assets", config, r2_target)
     run_claimed(job, JobStore(db, assets, config), assets, ImageProvider(config))
 
 
@@ -201,7 +201,8 @@ class Supervisor:
                             break
                         job["local_deadline"] = time.time() + self.config.timeout_seconds
                         current = self.config_source(job)
-                        process = self.context.Process(target=_child_run, args=(self.web, current, job), daemon=True)
+                        process = self.context.Process(
+                            target=_child_run, args=(self.web, current, job, self.jobs.assets.r2_target), daemon=True)
                         try:
                             process.start()
                             self.active[job["id"]] = (process, job)

@@ -5,7 +5,7 @@ import { emptyEditor, type EditorState, type Shape } from './editor'
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
 import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
-import { assetUrl, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
+import { assetDownloadUrl, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
   type Asset, type Job, type JobInput, type Mode } from './workspaceApi'
 import './workspace.css'
 
@@ -355,7 +355,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && asset) {
         event.preventDefault()
-        const link = document.createElement('a'); link.href = assetUrl(asset.id); link.download = `${asset.id}.png`; link.click()
+        const link = document.createElement('a'); link.href = assetDownloadUrl(asset.id); link.download = `${asset.id}.png`; link.click()
       }
     }
     window.addEventListener('keydown', shortcuts)
@@ -381,7 +381,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       </div>
       <div className="bar-spacer" />
       <div className="bar-group">
-        {asset ? <a className="ghost" href={assetUrl(asset.id)} download={`${asset.id}.png`}><Icon name="export" />导出</a> :
+        {asset ? <a className="ghost" href={assetDownloadUrl(asset.id)} download={`${asset.id}.png`}><Icon name="export" />导出</a> :
           <button className="ghost" disabled><Icon name="export" />导出</button>}
         <button className="ghost" disabled={!editor.canUndo} onClick={() => editorHandle.current?.undo()}>撤销</button>
         <button className="ghost" disabled={!editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
@@ -507,7 +507,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
             <div className={`thumb-list ${thumbSize}`}>
               {results.map(({ asset: item, job }) => <div className="thumb-card" key={item.id}><button className={asset?.id === item.id ? 'thumb selected' : 'thumb'}
                 onClick={() => selectAsset(item)} title={`${modeLabels[job.mode]} · ${item.width}×${item.height}`}>
-                <img src={thumbnailUrl(item.id)} alt="生成结果" loading="lazy" decoding="async" />
+                <img src={thumbnailUrl(item.id)} alt="生成结果" loading="lazy" decoding="async" onError={retryLocalImage} />
                 <small>{item.width} × {item.height}{job.prompt && <span className="job-prompt">{job.prompt}</span>}</small>
               </button>{job.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
                 onClick={() => setPrompt(job.prompt ?? '')}><Icon name="copy" /></button>}</div>)}

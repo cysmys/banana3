@@ -3,7 +3,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { fitView, zoomAt, type View } from './canvasView'
 import { bounds, CanvasEditor, clamp, contains, corners, moveAnnotation, rectangle, resizeAnnotation,
   type Annotation, type EditorState, type Point, type Shape } from './editor'
-import { assetUrl, thumbnailUrl, type Asset, type Region } from './workspaceApi'
+import { assetUrl, retryLocalImage, thumbnailUrl, type Asset, type Region } from './workspaceApi'
 
 export type Tool = 'select' | 'brush' | 'eraser' | 'annotate'
 export interface EditorHandle {
@@ -237,7 +237,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       {asset ? <>
         {imageError ? <div className="canvas-empty">图片加载失败，请重新选择图片。</div> :
           <img className="canvas-image" src={assetUrl(asset.id)} alt="当前画布图片" draggable={false} decoding="async"
-            onError={() => setImageError(true)} style={layerStyle} />}
+            onError={event => { if (!retryLocalImage(event)) setImageError(true) }} style={layerStyle} />}
         <canvas ref={maskCanvas} className="canvas-layer mask-layer" style={layerStyle} aria-hidden="true" />
         <svg className="canvas-layer annotation-layer" style={layerStyle} viewBox={`0 0 ${sx} ${sy}`} aria-hidden="true">
           {regions.map((r, i) => <rect key={`region-${i}`} x={r.xmin * sx} y={r.ymin * sy}
@@ -268,7 +268,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       <input aria-label="标注名称" placeholder="物品名称" maxLength={80} value={name} onChange={e => setName(e.target.value)} />
       <textarea aria-label="标注描述" placeholder="位置与物品要求" maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} />
       {annotations[selected].reference_asset_id && <img className="annotation-reference-preview"
-        src={thumbnailUrl(annotations[selected].reference_asset_id!)} alt="此标注参考图" />}
+        src={thumbnailUrl(annotations[selected].reference_asset_id!)} alt="此标注参考图" onError={retryLocalImage} />}
       <input ref={referenceInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
         const file = event.target.files?.[0]; event.target.value = ''
         const index = selected, original = annotations[index]

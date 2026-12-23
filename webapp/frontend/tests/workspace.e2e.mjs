@@ -201,9 +201,13 @@ try {
     context.fillStyle = '#abcdef'; context.fillRect(0, 0, 4096, 4096)
     return canvas.toDataURL('image/png').split(',')[1]
   }), 'base64')
+  const imageWithoutFallback = /\/api\/assets\/[^/]+\/content$/
+  await page.route(imageWithoutFallback, route => route.fulfill({ status: 503, body: 'Image delivery unavailable' }))
   await page.locator('input[type=file]').first().setInputFiles({ name: 'source.png', mimeType: 'image/png', buffer: highRes })
   await page.getByAltText('当前画布图片').waitFor()
   await page.waitForFunction(() => document.querySelector('.canvas-image')?.naturalWidth === 4096)
+  assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), /[?&]local=true$/)
+  await page.unroute(imageWithoutFallback)
   await page.getByRole('button', { name: '选择生成风格' }).click()
   await page.getByRole('dialog', { name: '选择生成风格' }).getByRole('button', { name: /测试风格/ }).click()
   await page.getByRole('button', { name: '测试风格 ×' }).click()

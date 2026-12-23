@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import current_session, mutation_session
@@ -49,18 +49,33 @@ def asset_metadata(asset_id: UUID, request: Request, actor: SessionUser = Depend
 
 
 @router.get("/assets/{asset_id}/content")
-def asset_content(asset_id: UUID, request: Request, actor: SessionUser = Depends(current_session)):
+def asset_content(asset_id: UUID, request: Request, download: bool = False, local: bool = False,
+                  actor: SessionUser = Depends(current_session)):
     assets = request.app.state.assets
-    assets.get(actor.user_id, str(asset_id))
-    path = assets.path(actor.user_id, str(asset_id))
+    asset = str(asset_id)
+    assets.get(actor.user_id, asset)
+    r2 = request.app.state.r2_store
+    if r2 and not local:
+        url = r2.delivery_url(assets, actor.user_id, asset, download=download)
+        if url:
+            return RedirectResponse(url)
+    path = assets.path(actor.user_id, asset)
     if not path.is_file():
         raise ServiceError(404, "asset_unavailable", "图片文件不可用")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+    return FileResponse(path, media_type="image/png", filename=f"{asset}.png" if download else None)
 
 
 @router.get("/assets/{asset_id}/thumbnail")
-def asset_thumbnail(asset_id: UUID, request: Request, actor: SessionUser = Depends(current_session)):
-    data = request.app.state.assets.thumbnail(actor.user_id, str(asset_id))
+def asset_thumbnail(asset_id: UUID, request: Request, local: bool = False,
+                    actor: SessionUser = Depends(current_session)):
+    assets = request.app.state.assets
+    asset = str(asset_id)
+    r2 = request.app.state.r2_store
+    if r2 and not local:
+        url = r2.delivery_url(assets, actor.user_id, asset, thumbnail=True)
+        if url:
+            return RedirectResponse(url)
+    data = assets.thumbnail(actor.user_id, asset)
     return Response(data, media_type="image/jpeg")
 
 

@@ -1,5 +1,6 @@
 """Web application with versioned account storage and server-side authentication."""
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,12 +26,14 @@ from webapp.backend.legacy import sources as legacy_sources
 from webapp.backend.records_routes import router as records_router
 from webapp.backend.server_config import ServerConfig
 from webapp.backend.quota_service import QuotaService
+from webapp.backend.r2_storage import R2CopyWorker, R2Settings, R2Store
 from webapp.backend.settings_routes import router as settings_router
 from webapp.backend.settings import PROJECT_ROOT, WebSettings
 from webapp.backend.style_library import router as style_router
 from webapp.backend.worker import Supervisor
 
 API_VERSION = "0.2.0"
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = None,
@@ -58,18 +61,31 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         application.state.quota_service = QuotaService(server_config)
         application.state.generation_settings = current_config
         application.state.auth = auth
-        assets = AssetStore(db, settings.data_dir / "assets", current_config)
+        r2 = None
+        try:
+            r2_settings = R2Settings.from_env()
+            if r2_settings:
+                r2 = R2Store.from_settings(r2_settings)
+        except Exception:
+            logger.warning("R2 configuration unavailable. Using local image storage.")
+        application.state.r2_store = r2
+        assets = AssetStore(db, settings.data_dir / "assets", current_config, r2.settings.target if r2 else None)
         jobs = JobStore(db, assets, current_config)
         jobs.expire()
         application.state.assets = assets
         application.state.jobs = jobs
         supervisor = Supervisor(settings, current_config, jobs,
                                 config_source=lambda job: server_config.for_user(job["owner_id"])) if start_worker else None
+        r2_worker = R2CopyWorker(assets, r2) if r2 and start_worker else None
         if supervisor:
             supervisor.start()
+        if r2_worker:
+            r2_worker.start()
         try:
             yield
         finally:
+            if r2_worker:
+                r2_worker.stop()
             if supervisor:
                 supervisor.stop()
 
@@ -99,9 +115,11 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        r2_store = getattr(application.state, "r2_store", None)
+        r2_origin = f" {r2_store.settings.endpoint}" if r2_store else ""
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
+            f"img-src 'self' data: blob:{r2_origin}; connect-src 'self'; object-src 'none'; "
             "base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
