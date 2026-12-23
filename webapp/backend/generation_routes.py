@@ -8,6 +8,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from webapp.backend.assets import thumbnail_type
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import current_session, mutation_session
 from webapp.backend.errors import ServiceError
@@ -77,7 +78,8 @@ def asset_thumbnail(asset_id: UUID, request: Request, local: bool = False,
         if url:
             return RedirectResponse(url)
     data = assets.thumbnail(actor.user_id, asset)
-    return Response(data, media_type="image/jpeg")
+    record = assets.get(actor.user_id, asset)
+    return Response(data, media_type=thumbnail_type(record["kind"], record["media_type"]))
 
 
 @router.get("/assets/{asset_id}/annotations")

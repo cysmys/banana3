@@ -21,6 +21,10 @@ IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 
 
+def thumbnail_type(kind: str, media_type: str) -> str:
+    return "image/webp" if kind == "result" and media_type == "image/webp" else "image/jpeg"
+
+
 def decode_image(raw: bytes, settings: GenerationSettings, expected_type: str | None = None,
                  max_bytes: int | None = None) -> tuple[Image.Image, str]:
     if not raw or len(raw) > (max_bytes or settings.max_upload_bytes):
@@ -72,6 +76,14 @@ def normalize_photo(raw: bytes, settings: GenerationSettings,
         return output.getvalue(), image.width, image.height, media_type
 
 
+def normalize_result(raw: bytes, settings: GenerationSettings) -> tuple[bytes, int, int]:
+    image, _ = decode_image(raw, settings, max_bytes=settings.max_response_bytes)
+    with image:
+        output = io.BytesIO()
+        image.save(output, format="WEBP", quality=92)
+        return output.getvalue(), image.width, image.height
+
+
 class AssetStore:
     def __init__(self, db: Database, root: Path, settings: GenerationSettings, r2_target: str | None = None):
         self.db, self.root, self.settings = db, root, settings
@@ -117,8 +129,10 @@ class AssetStore:
             raise MediaError(404, "asset_unavailable", "图片文件不可用") from exc
 
     def thumbnail(self, owner_id: str, asset_id: str) -> bytes:
-        original = self.path(owner_id, asset_id)
-        cache = original.parent / "thumbnails" / (original.stem + ".jpg")
+        record = self.get(owner_id, asset_id)
+        original = self.path(owner_id, asset_id, record["media_type"])
+        media_type = thumbnail_type(record["kind"], record["media_type"])
+        cache = original.parent / "thumbnails" / (original.stem + IMAGE_EXTENSIONS[media_type])
         try:
             if cache.is_file():
                 return cache.read_bytes()
@@ -129,7 +143,7 @@ class AssetStore:
                     background = Image.new("RGBA", rgba.size, "white")
                     image = Image.alpha_composite(background, rgba)
                 output = io.BytesIO()
-                image.convert("RGB").save(output, format="JPEG", quality=82)
+                image.convert("RGB").save(output, format="WEBP" if media_type == "image/webp" else "JPEG", quality=82)
             data = output.getvalue()
             try:
                 cache.parent.mkdir(parents=True, exist_ok=True)
@@ -186,9 +200,9 @@ class AssetStore:
         records, created = [], []
         try:
             for raw in images:
-                data, width, height = normalize_image(raw, self.settings, max_bytes=self.settings.max_response_bytes)
+                data, width, height = normalize_result(raw, self.settings)
                 asset_id = str(uuid4())
-                path = self.path(owner_id, asset_id, "image/png")
+                path = self.path(owner_id, asset_id, "image/webp")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("xb") as f:
                     created.append(path)
@@ -198,7 +212,7 @@ class AssetStore:
                 records.append({"id": asset_id, "owner_id": owner_id, "kind": "result",
                                 "width": width, "height": height, "size_bytes": len(data),
                                 "sha256": hashlib.sha256(data).hexdigest(),
-                                "created_at": int(time.time()), "job_id": job_id, "media_type": "image/png"})
+                                "created_at": int(time.time()), "job_id": job_id, "media_type": "image/webp"})
             with self.db.transaction() as conn:
                 job = conn.execute("""SELECT 1 FROM generation_jobs WHERE id=? AND owner_id=?
                     AND status='running' AND run_token=? AND deadline>?""",

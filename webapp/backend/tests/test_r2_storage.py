@@ -32,9 +32,9 @@ class FakeS3:
         return f"{ENDPOINT}/{Params['Bucket']}/{Params['Key']}?signed=example"
 
 
-def png() -> bytes:
+def png(size=(12, 8)) -> bytes:
     data = io.BytesIO()
-    Image.new("RGB", (12, 8), "blue").save(data, format="PNG")
+    Image.new("RGB", size, "blue").save(data, format="PNG")
     return data.getvalue()
 
 
@@ -93,10 +93,23 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
 
         job = app.state.jobs.submit(owner, uuid4().hex, GenerationBody(mode="text_to_image", prompt="mock"))
         claimed = app.state.jobs.claim()
-        assets.save_results(owner, job["id"], claimed["run_token"], [png()], {})
-        result_id = app.state.jobs.get(owner, job["id"])["results"][0]["id"]
+        assets.save_results(owner, job["id"], claimed["run_token"], [png((1536, 1024))], {})
+        result = app.state.jobs.get(owner, job["id"])["results"][0]
+        result_id = result["id"]
+        assert (result["width"], result["height"], result["media_type"]) == (1536, 1024, "image/webp")
+        result_path = f"/api/assets/{result_id}"
+        local_result = client.get(f"{result_path}/content?local=true")
+        assert local_result.headers["Content-Type"] == "image/webp"
+        with Image.open(io.BytesIO(local_result.content)) as image:
+            assert image.format == "WEBP" and image.size == (1536, 1024)
+        assert client.get(f"{result_path}/thumbnail?local=true").headers["Content-Type"] == "image/webp"
         assert mirror.copy_next()
-        assert client.get(f"/api/assets/{result_id}/content").headers["Location"].endswith("image.png?signed=example")
+        assert client.get(f"{result_path}/content").headers["Location"].endswith("image.webp?signed=example")
+        assert client.get(f"{result_path}/thumbnail").headers["Location"].endswith("thumbnail.webp?signed=example")
+        assert client.get(f"{result_path}/content?download=true").status_code == 307
+        assert fake.links[-1]["ResponseContentDisposition"] == f'attachment; filename="{result_id}.webp"'
+        key = R2Store.object_key(owner, result_id, False, "image/webp")
+        assert fake.objects[key] == ("image/webp", local_result.content)
         mask = assets.save(owner, png(), "mask")
         assert not mirror.copy_next()
         assert client.get(f"/api/assets/{mask['id']}/content").status_code == 200

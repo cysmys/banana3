@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
-from webapp.backend.assets import AssetStore, IMAGE_EXTENSIONS
+from webapp.backend.assets import AssetStore, IMAGE_EXTENSIONS, thumbnail_type
 from webapp.backend.errors import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -65,27 +65,30 @@ class R2Store:
         return cls(settings, client)
 
     @staticmethod
-    def object_key(owner: str, asset: str, thumbnail: bool, media_type: str = "image/png") -> str:
-        variant = "thumbnail.jpg" if thumbnail else "image" + IMAGE_EXTENSIONS[media_type]
+    def object_key(owner: str, asset: str, thumbnail: bool, media_type: str | None = None) -> str:
+        default_type = "image/jpeg" if thumbnail else "image/png"
+        variant = ("thumbnail" if thumbnail else "image") + IMAGE_EXTENSIONS[media_type or default_type]
         return f"banana3/assets/{UUID(owner)}/{UUID(asset)}/{variant}"
 
-    def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes, media_type: str) -> None:
+    def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes, media_type: str, kind: str) -> None:
         with path.open("rb") as original:
             self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, False, media_type),
                                    Body=original, ContentType=media_type, CacheControl="private, no-store")
-        self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, True),
-                               Body=thumbnail, ContentType="image/jpeg", CacheControl="private, no-store")
+        preview_type = thumbnail_type(kind, media_type)
+        self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, True, preview_type),
+                               Body=thumbnail, ContentType=preview_type, CacheControl="private, no-store")
 
     def delivery_url(self, assets: AssetStore, owner: str, asset: str, *,
                      thumbnail: bool = False, download: bool = False) -> str | None:
         with assets.db.connection() as conn:
-            ready = conn.execute("""SELECT a.media_type FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
+            ready = conn.execute("""SELECT a.media_type, a.kind FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
                 WHERE a.id=? AND a.owner_id=? AND r.target=? AND r.ready=1""",
                 (asset, owner, self.settings.target)).fetchone()
         if not ready:
             return None
         media_type = ready["media_type"]
-        args = {"Bucket": self.settings.bucket, "Key": self.object_key(owner, asset, thumbnail, media_type)}
+        object_type = thumbnail_type(ready["kind"], media_type) if thumbnail else media_type
+        args = {"Bucket": self.settings.bucket, "Key": self.object_key(owner, asset, thumbnail, object_type)}
         if download:
             args["ResponseContentDisposition"] = f'attachment; filename="{UUID(asset)}{IMAGE_EXTENSIONS[media_type]}"'
         try:
@@ -114,17 +117,17 @@ class R2CopyWorker:
         target = self.store.settings.target
         now = int(time.time())
         with self.assets.db.connection() as conn:
-            row = conn.execute("""SELECT a.owner_id, r.asset_id, r.attempts, a.media_type
+            row = conn.execute("""SELECT a.owner_id, r.asset_id, r.attempts, a.media_type, a.kind
                 FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
                 WHERE r.target=? AND r.ready=0 AND r.retry_at <= ?
                 ORDER BY r.retry_at, a.created_at, r.asset_id LIMIT 1""", (target, now)).fetchone()
         if not row:
             return False
-        owner, asset, attempts, media_type = row
+        owner, asset, attempts, media_type, kind = row
         try:
             path = self.assets.path(owner, asset, media_type)
             preview = self.assets.thumbnail(owner, asset)
-            self.store.upload(owner, asset, path, preview, media_type)
+            self.store.upload(owner, asset, path, preview, media_type, kind)
         except Exception:
             retry_at = int(time.time()) + min(60 * 2 ** min(attempts, 6), 3600)
             with self.assets.db.transaction() as conn:

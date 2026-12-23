@@ -447,7 +447,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     </header>
     <div className={`work-body ${collapsed ? 'history-collapsed' : ''}`}>
       <section className="viewport">
-        <CanvasViewport key={asset?.id ?? 'empty'} ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
+        <CanvasViewport ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
           uploadReference={uploadReference}
           brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
           onError={setError} regions={analysis}

@@ -3,7 +3,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { fitView, zoomAt, type View } from './canvasView'
 import { bounds, CanvasEditor, clamp, contains, corners, moveAnnotation, rectangle, resizeAnnotation,
   type Annotation, type EditorState, type Point, type Shape } from './editor'
-import { assetUrl, retryLocalImage, thumbnailUrl, type Asset, type Region } from './workspaceApi'
+import { retryLocalImage, thumbnailUrl, type Asset, type Region } from './workspaceApi'
+import { CanvasPreviews } from './CanvasPreviews'
 
 export type Tool = 'select' | 'brush' | 'eraser' | 'annotate'
 export interface EditorHandle {
@@ -32,7 +33,6 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   const viewRef = useRef<View>({ scale: 1, x: 0, y: 0, fit: true })
   const [view, setView] = useState(viewRef.current)
   const [panning, setPanning] = useState(false)
-  const [imageError, setImageError] = useState(false)
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [selected, setSelected] = useState(-1)
   const [polygon, setPolygon] = useState<Point[]>([])
@@ -51,7 +51,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     if (asset && stage.current) apply(fitView(stage.current.getBoundingClientRect(), asset))
   }, [asset, apply])
   useLayoutEffect(() => {
-    setImageError(false); setSelected(-1); setPreview(null); setPolygon([]); polygonRef.current = []
+    const previousDrag = drag.current
+    drag.current = null; space.current = false; setPanning(false)
+    if (previousDrag && stage.current?.hasPointerCapture(previousDrag.id)) stage.current.releasePointerCapture(previousDrag.id)
+    setSelected(-1); setPreview(null); setPolygon([]); polygonRef.current = []
     setAnnotations([]); fit()
     if (!asset || !maskCanvas.current) return
     let previousAnnotations = '[]'
@@ -245,10 +248,8 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       aria-label="图片画布" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       onLostPointerCapture={up} onContextMenu={event => { if (tool === 'annotate' && shape === 'polygon') { event.preventDefault(); finishPolygon() } }}
       onDoubleClick={() => { if (tool === 'annotate' && shape === 'polygon') finishPolygon(); else fit() }}>
+      <CanvasPreviews asset={asset} style={layerStyle} />
       {asset ? <>
-        {imageError ? <div className="canvas-empty">图片加载失败，请重新选择图片。</div> :
-          <img className="canvas-image" src={assetUrl(asset.id)} alt="当前画布图片" draggable={false} decoding="async"
-            onError={event => { if (!retryLocalImage(event)) setImageError(true) }} style={layerStyle} />}
         <canvas ref={maskCanvas} className="canvas-layer mask-layer" style={layerStyle} aria-hidden="true" />
         <svg className="canvas-layer annotation-layer" style={layerStyle} viewBox={`0 0 ${sx} ${sy}`} aria-hidden="true">
           {regions.map((r, i) => <rect key={`region-${i}`} x={r.xmin * sx} y={r.ymin * sy}

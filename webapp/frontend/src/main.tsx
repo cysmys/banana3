@@ -266,7 +266,7 @@ function Workbench() {
       onLogout={() => void logout().catch(error => setError(message(error)))} />
   }
   return <>
-  {session && <div hidden={!!panel}><Workspace session={session} onPanel={setPanel} onLogout={logout} /></div>}
+  {session && <div hidden={!!panel}><Workspace key={session.user.id} session={session} onPanel={setPanel} onLogout={logout} /></div>}
   {(!session || panel) && <main className="shell">
     <header className="topbar">
       <div className="brand"><span className="mark" aria-hidden="true">✦</span> AI效果图创作工作台</div>

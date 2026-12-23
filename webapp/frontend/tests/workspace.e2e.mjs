@@ -19,6 +19,7 @@ const admin = { id: randomUUID(), username: 'admin', role: 'admin', enabled: tru
 const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1 }
 const assets = new Map(), assetData = new Map(), jobs = new Map(), keys = new Map()
 const savedAnnotations = new Map()
+const imageRequests = new Map()
 const submittedBodies = []
 const usageRanges = []
 let threshold = '20.00'
@@ -111,7 +112,8 @@ const api = httpServer(async (req, res) => {
   }
   if (/^\/api\/assets\/[^/]+\/(content|thumbnail)$/.test(path)) {
     const id = path.split('/')[3]
-    res.writeHead(200, { 'Content-Type': assets.get(id)?.media_type ?? 'image/png' })
+    if (path.endsWith('/content')) imageRequests.set(id, (imageRequests.get(id) ?? 0) + 1)
+    res.writeHead(200, { 'Content-Type': assets.get(id)?.media_type ?? 'image/png', 'Cache-Control': 'no-store' })
     return res.end(assetData.get(id) ?? png)
   }
   const annotationRoute = path.match(/^\/api\/assets\/([^/]+)\/annotations$/)
@@ -361,7 +363,17 @@ try {
   await page.getByLabel('标注名称').fill('沙发')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await stroke(.625, .40, .60, .44)
-  await stroke(.675, .52, .70, .50)
+  await page.waitForFunction(() => {
+    const layer = document.querySelector('.annotation-layer')
+    const rect = layer?.querySelector('g rect')
+    return rect && Math.abs(Number(rect.getAttribute('x')) / layer.viewBox.baseVal.width - .525) < .012
+  })
+  const corner = await page.locator('.annotation-layer g circle').nth(2).boundingBox()
+  const resizeTarget = await imagePoint(.70, .50)
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(...resizeTarget, { steps: 8 })
+  await page.mouse.up()
   await page.getByLabel('标注形状').selectOption('ellipse')
   await stroke(.35, .38, .48, .51)
   await page.locator('.annotation-layer ellipse').waitFor()
@@ -395,6 +407,23 @@ try {
   assert.deepEqual(savedAnnotations.get(annotationSource.id), annotations)
   assert.equal(savedAnnotations.has(rendered.id), false)
   const annotatedCard = page.locator('.thumb-card').filter({ has: page.locator(`img[src*="${rendered.id}"]`) })
+  const firstCard = page.locator('.thumb-card').filter({ has: page.locator(`img[src*="${result.id}"]`) })
+  const requireCanvasImage = async id => page.waitForFunction(idToShow => {
+    const active = document.querySelector('.canvas-image')
+    return active?.src.includes(idToShow) && active.complete && active.naturalWidth > 0
+  }, id)
+  await annotatedCard.locator('.thumb').click()
+  await requireCanvasImage(rendered.id)
+  const firstRenderedRequests = imageRequests.get(rendered.id)
+  await firstCard.locator('.thumb').click()
+  await requireCanvasImage(result.id)
+  const firstOlderRequests = imageRequests.get(result.id)
+  await annotatedCard.locator('.thumb').click()
+  await requireCanvasImage(rendered.id)
+  await firstCard.locator('.thumb').click()
+  await requireCanvasImage(result.id)
+  assert.equal(imageRequests.get(rendered.id), firstRenderedRequests)
+  assert.equal(imageRequests.get(result.id), firstOlderRequests)
   await annotatedCard.getByRole('button', { name: '查看原图' }).click()
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), new RegExp(annotationSource.id))
