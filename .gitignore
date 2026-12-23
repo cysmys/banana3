@@ -5,6 +5,10 @@
 
 # Generated images and local history (can become very large)
 /outputs/
+/web_data/
+/.venv-web/
+/webapp/frontend/node_modules/
+/webapp/frontend/dist/
 
 # Python bytecode and local test caches
 __pycache__/

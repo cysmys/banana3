@@ -1,0 +1,430 @@
+import base64
+import io
+import json
+import secrets
+import socket
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from webapp.backend import provider as provider_module
+from webapp.backend.generation_settings import GenerationSettings
+from webapp.backend.jobs import GenerationBody
+from webapp.backend.main import create_app
+from webapp.backend.provider import ImageProvider, ProviderError, download_public_image, safe_usage
+from webapp.backend.settings import WebSettings
+from webapp.backend.worker import run_claimed
+
+ORIGIN = {"Origin": "http://testserver"}
+
+
+def png(size=(8, 8), color="white"):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def generation_app(tmp_path, bootstrap_password):
+    return create_app(WebSettings(tmp_path / "web", cookie_secure=False, allowed_origins=("http://testserver",)),
+                      frontend_dir=tmp_path / "no-build", bootstrap_password=bootstrap_password,
+                      generation_settings=GenerationSettings(base_url="https://provider.invalid/v1",
+                                                             api_key=secrets.token_urlsafe(24), vision_model="mock-vision"),
+                      start_worker=False)
+
+
+def sign_in(client, username, password):
+    response = client.post("/api/auth/login", headers=ORIGIN, json={"username": username, "password": password})
+    assert response.status_code == 200
+    return {**ORIGIN, "X-CSRF-Token": response.json()["csrf_token"]}
+
+
+def submit(client, headers, body, key=None):
+    return client.post("/api/jobs", headers={**headers, "Idempotency-Key": key or str(uuid4())}, json=body)
+
+
+def upload(client, headers, data=None, kind="upload"):
+    return client.post(f"/api/assets?kind={kind}", content=data or png(),
+                       headers={**headers, "Content-Type": "image/png"})
+
+
+class FakeProvider:
+    def __init__(self, error=None):
+        self.calls = 0
+        self.error = error
+
+    def generate(self, messages):
+        self.calls += 1
+        assert messages[0]["role"] == "user"
+        if self.error:
+            raise ProviderError(self.error)
+        return [png()], {"actual_cost_cny": "0.25"}
+
+
+def test_internal_credit_lifecycle(generation_app, bootstrap_password):
+    with TestClient(generation_app) as admin:
+        ah = sign_in(admin, "admin", bootstrap_password)
+        user = admin.post("/api/admin/users/auto", headers=ah).json()["user"]
+        uid = user["id"]
+        with TestClient(generation_app) as client:
+            from cryptography.fernet import Fernet
+            store = generation_app.state.server_config
+            store.encryption_key = Fernet.generate_key().decode()
+            store.set_user_key(uid, "test-user-key")
+            uh = sign_in(client, user["username"], "123123")
+            assert client.get("/api/quota").json()["cny"] == "20.00"
+            assert client.get("/api/admin/users/" + uid + "/credits").status_code == 403
+            assert client.patch("/api/admin/credits/price", headers=uh, json={"amount_cny": "1"}).status_code == 403
+            assert admin.patch("/api/admin/credits/price", headers=ah, json={"amount_cny": "19.80"}).status_code == 200
+            body = {"mode": "text_to_image", "prompt": "test"}
+            key = str(uuid4())
+            assert submit(client, uh, body, key).status_code == 202
+            assert client.get("/api/quota").json()["available_cny"] == "0.20"
+            assert submit(client, uh, body).status_code == 402
+            jobs, assets = generation_app.state.jobs, generation_app.state.assets
+            job = jobs.claim()
+            run_claimed(job, jobs, assets, FakeProvider())
+            run_claimed(job, jobs, assets, FakeProvider())
+            assert client.get("/api/quota").json()["cny"] == "0.20"
+            top = {"amount_cny": "5.00", "request_key": str(uuid4())}
+            path = f"/api/admin/users/{uid}/credits"
+            assert admin.post(path, headers=ah, json=top).json()["cny"] == "5.20"
+            assert admin.post(path, headers=ah, json=top).json()["cny"] == "5.20"
+            assert submit(client, uh, body).status_code == 402
+            assert admin.patch("/api/admin/credits/price", headers=ah, json={"amount_cny": "0.40"}).status_code == 200
+            assert submit(client, uh, body).status_code == 202
+            run_claimed(jobs.claim(), jobs, assets, FakeProvider("api_error"))
+            assert client.get("/api/quota").json()["available_cny"] == "5.20"
+            entries = admin.get(path).json()["entries"]
+            assert [e["kind"] for e in entries] == ["topup", "generation", "initial"]
+            assert entries[1]["amount_cny"] == "-19.80" and entries[1]["image_count"] == 1
+            from webapp.backend.records import usage_report
+            report = usage_report(jobs.db, uid, 0, int(time.time()) + 60, 0, 50)
+            assert next(r for r in report["items"] if r["id"] == job["id"])["charged_cny"] == "19.80"
+
+
+def test_assets_isolation_validation_and_csrf(generation_app, bootstrap_password):
+    with TestClient(generation_app) as admin:
+        headers = sign_in(admin, "admin", bootstrap_password)
+        assert admin.post("/api/assets", content=png(), headers={"Content-Type": "image/png"}).status_code == 403
+        assert admin.post("/api/assets", content=b"bad", headers={**headers, "Content-Type": "image/png"}).status_code == 415
+        assert admin.post("/api/assets", content=png(), headers={**headers, "Content-Type": "image/jpeg"}).status_code == 415
+        assert upload(admin, headers, png((5000, 5000))).status_code == 413
+        asset = upload(admin, headers).json()["asset"]
+        assert asset["width"] == 8
+        assert admin.get(f"/api/assets/{asset['id']}/content").headers["content-type"] == "image/png"
+        assert admin.get(f"/api/assets/{asset['id']}/thumbnail").headers["content-type"] == "image/jpeg"
+        password = secrets.token_urlsafe(24)
+        created = admin.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})
+        assert created.status_code == 201
+        from cryptography.fernet import Fernet
+        store = generation_app.state.server_config
+        store.encryption_key = Fernet.generate_key().decode()
+        store.set_user_key(created.json()["user"]["id"], "test-user-key")
+        other = TestClient(generation_app)
+        try:
+            other_headers = sign_in(other, "artist", password)
+            assert other.get(f"/api/assets/{asset['id']}").status_code == 404
+            assert other.get(f"/api/assets/{asset['id']}/content").status_code == 404
+            assert other.get(f"/api/assets/{asset['id']}/thumbnail").status_code == 404
+            assert submit(other, other_headers, {"mode": "image_to_image", "prompt": "edit",
+                                                 "source_asset_id": asset["id"]}).status_code == 404
+        finally:
+            other.close()
+
+
+def test_modes_idempotency_and_results(generation_app, bootstrap_password):
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        source = upload(client, headers).json()["asset"]["id"]
+        mask = upload(client, headers, kind="mask").json()["asset"]["id"]
+        cases = [
+            {"mode": "text_to_image", "prompt": "room"},
+            {"mode": "image_to_image", "prompt": "edit", "source_asset_id": source},
+            {"mode": "inpaint", "prompt": "local", "source_asset_id": source, "mask_asset_id": mask},
+            {"mode": "upscale", "resolution": "4K", "source_asset_id": source},
+        ]
+        for body in cases:
+            key = str(uuid4())
+            response = submit(client, headers, body, key)
+            assert response.status_code == 202
+            job_id = response.json()["job"]["id"]
+            assert client.get(f"/api/job-requests/{key}").json()["job"]["id"] == job_id
+            assert any(item["id"] == job_id for item in client.get("/api/jobs?active=true").json()["jobs"])
+            assert submit(client, headers, body, key).json()["job"]["id"] == job_id
+            assert submit(client, headers, {**body, "prompt": "different"}, key).status_code == 409
+            job = generation_app.state.jobs.claim()
+            fake = FakeProvider()
+            run_claimed(job, generation_app.state.jobs, generation_app.state.assets, fake)
+            run_claimed(job, generation_app.state.jobs, generation_app.state.assets, fake)
+            result = client.get(f"/api/jobs/{job_id}").json()["job"]
+            assert result["status"] == "succeeded"
+            assert all(item["id"] != job_id for item in client.get("/api/jobs?active=true").json()["jobs"])
+            assert len(result["results"]) == 1 and fake.calls == 1
+            assert result["usage"]["actual_cost_cny"] == "0.25"
+            assert client.get(f"/api/assets/{result['results'][0]['id']}/content").status_code == 200
+        assert len(client.get("/api/jobs").json()["jobs"]) == 4
+        assert submit(client, headers, {"mode": "inpaint", "prompt": "x", "source_asset_id": source}).status_code == 422
+        assert submit(client, headers, {"mode": "upscale", "source_asset_id": source}).status_code == 422
+
+
+def test_failures_and_timeout_never_requeue(generation_app, bootstrap_password, monkeypatch):
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        jobs, assets = generation_app.state.jobs, generation_app.state.assets
+        for code in ("api_error", "invalid_response", "download_failed", "api_timeout"):
+            job_id = submit(client, headers, {"mode": "text_to_image", "prompt": "test"}).json()["job"]["id"]
+            job = jobs.claim()
+            run_claimed(job, jobs, assets, FakeProvider(code))
+            result = jobs.get(job["owner_id"], job_id)
+            assert result["error_code"] == code
+            assert result["status"] == ("timed_out" if code == "api_timeout" else "failed")
+            assert jobs.claim() is None
+        job_id = submit(client, headers, {"mode": "text_to_image", "prompt": "save"}).json()["job"]["id"]
+        job = jobs.claim()
+        monkeypatch.setattr(assets, "save_results", lambda *args: (_ for _ in ()).throw(OSError()))
+        run_claimed(job, jobs, assets, FakeProvider())
+        assert jobs.get(job["owner_id"], job_id)["error_code"] == "save_failed"
+        job_id = submit(client, headers, {"mode": "text_to_image", "prompt": "timeout"}).json()["job"]["id"]
+        job = jobs.claim()
+        with jobs.db.transaction() as conn:
+            conn.execute("UPDATE generation_jobs SET deadline=? WHERE id=?", (int(time.time()) - 1, job_id))
+        assert jobs.claim() is None
+        assert jobs.get(job["owner_id"], job_id)["status"] == "timed_out"
+
+
+def test_concurrency_limits(generation_app, bootstrap_password):
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        jobs = generation_app.state.jobs
+        for _ in range(3):
+            assert submit(client, headers, {"mode": "text_to_image", "prompt": "x"}).status_code == 202
+        first = jobs.claim()
+        assert first and jobs.claim() is None  # One running job per user.
+        password = secrets.token_urlsafe(24)
+        created = client.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})
+        assert created.status_code == 201
+        user_id = created.json()["user"]["id"]
+        from cryptography.fernet import Fernet
+        store = generation_app.state.server_config
+        store.encryption_key = Fernet.generate_key().decode()
+        store.set_user_key(user_id, "test-user-key")
+        other = TestClient(generation_app)
+        try:
+            other_headers = sign_in(other, "artist", password)
+            assert other.get(f"/api/jobs/{first['id']}").status_code == 404
+            assert submit(other, other_headers, {"mode": "text_to_image", "prompt": "other"}).status_code == 202
+            second = jobs.claim()
+            assert second["owner_id"] == user_id
+            assert jobs.claim() is None  # Global concurrency is two.
+            assert client.patch(f"/api/admin/users/{user_id}", headers=headers, json={"enabled": False}).status_code == 200
+            fake = FakeProvider()
+            run_claimed(second, jobs, generation_app.state.assets, fake)
+            assert fake.calls == 0
+            assert jobs.get(user_id, second["id"])["error_code"] == "dispatch_rejected"
+        finally:
+            other.close()
+        jobs.fail(first, "test_failure")
+        assert jobs.claim() is not None
+
+
+def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        source = upload(client, headers, png((100, 80))).json()["asset"]["id"]
+        jobs, assets = generation_app.state.jobs, generation_app.state.assets
+        annotation = {"xmin": .1, "ymin": .2, "xmax": .7, "ymax": .8, "shape": "polygon",
+                      "points": [[.1, .2], [.7, .3], [.5, .8]], "name": "沙发", "description": "浅色"}
+        body = {"mode": "image_to_image", "source_asset_id": source, "annotations": [annotation]}
+        assert submit(client, headers, {**body, "annotations": [{**annotation, "xmax": 2}]}).status_code == 422
+        assert submit(client, headers, {**body, "mode": "inpaint"}).status_code == 422
+        response = submit(client, headers, body)
+        assert response.status_code == 202
+        job = jobs.claim()
+        class Capture(FakeProvider):
+            def generate(self, messages):
+                self.messages = messages
+                return super().generate(messages)
+            def analyze(self, messages, width, height):
+                assert (width, height) == (100, 80)
+                self.calls += 1
+                return [{"name": "沙发", "description": "浅色", "xmin": .1, "ymin": .2,
+                         "xmax": .7, "ymax": .8}], {}
+        fake = Capture()
+        run_claimed(job, jobs, assets, fake)
+        assert jobs.get(job["owner_id"], job["id"])["status"] == "succeeded"
+        assert len([b for b in fake.messages[0]["content"] if b["type"] == "image_url"]) == 2
+        response = submit(client, headers, {"mode": "analyze", "source_asset_id": source})
+        assert response.status_code == 202
+        job = jobs.claim()
+        run_claimed(job, jobs, assets, fake)
+        result = jobs.get(job["owner_id"], job["id"])
+        assert result["status"] == "succeeded" and result["analysis"][0]["name"] == "沙发"
+        assert result["source_asset_id"] == source and fake.calls == 2
+
+
+def test_vision_response_uses_configured_model(monkeypatch):
+    requests = []
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content":
+            '[{"name":"chair","desc":"wood","bbox":[100,200,700,800]}]'}}]})
+    client_type = httpx.Client
+    monkeypatch.setattr(provider_module.httpx, "Client",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    config = GenerationSettings(base_url="https://provider.invalid/v1", api_key=secrets.token_urlsafe(24),
+                                vision_model="mock-vision")
+    regions, _ = ImageProvider(config).analyze([], 100, 80)
+    assert requests[0]["model"] == "mock-vision" and len(requests) == 1
+    assert regions[0]["xmin"] == pytest.approx(.2)
+
+
+def test_provider_uses_one_request_and_safe_metadata(monkeypatch):
+    calls = []
+    data = base64.b64encode(png()).decode()
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"images": [
+            {"b64_json": data}]}}], "usage": {"total_tokens": 123, "actual_cost_cny": "0.25"}},
+            headers={"x-request-id": "req-123"})
+    client_type = httpx.Client
+    monkeypatch.setattr(provider_module.httpx, "Client",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    config = GenerationSettings(base_url="https://provider.invalid/v1", api_key=secrets.token_urlsafe(24))
+    images, usage = ImageProvider(config).generate([{"role": "user", "content": "test"}])
+    assert len(calls) == 1 and images == [png()]
+    assert usage["actual_cost_cny"] == "0.25" and usage["request_id"] == "req-123"
+    assert "total_tokens" not in usage
+    assert "actual_cost_cny" not in safe_usage({"balance": 20, "usage": {"total_tokens": 100}}, {})
+    assert "request_id" not in safe_usage({"request_id": config.api_key}, {}, config.api_key)
+
+
+@pytest.mark.parametrize(("status", "content", "code"), [
+    (401, b"unauthorized", "api_unauthorized"),
+    (403, b"forbidden", "api_forbidden"),
+    (404, b"not found", "api_not_found"),
+    (429, b"limited", "api_rate_limited"),
+    (500, b"upstream error", "api_error"),
+    (200, b"not json", "invalid_response"),
+    (200, b'{"choices":[]}', "invalid_response"),
+])
+def test_provider_failure_does_not_retry(monkeypatch, status, content, code):
+    calls = []
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(status, content=content)
+    client_type = httpx.Client
+    monkeypatch.setattr(provider_module.httpx, "Client",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    config = GenerationSettings(base_url="https://provider.invalid/v1", api_key=secrets.token_urlsafe(24))
+    with pytest.raises(ProviderError, match=code):
+        ImageProvider(config).generate([])
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("dns_failure", [False, True])
+def test_provider_rejects_unusable_dns_without_sending_request(monkeypatch, dns_failure):
+    def resolve(*args, **kwargs):
+        if dns_failure:
+            raise socket.gaierror("test DNS failure")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+    monkeypatch.setattr(provider_module.socket, "getaddrinfo", resolve)
+    config = GenerationSettings(base_url="https://provider.invalid/v1",
+                                api_key=secrets.token_urlsafe(24), enforce_public_dns=True)
+    expected = "provider_dns_failed" if dns_failure else "provider_address_blocked"
+    with pytest.raises(ProviderError, match=expected):
+        ImageProvider(config).generate([])
+
+
+def test_provider_timeout_does_not_retry(monkeypatch):
+    calls = []
+    def respond(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("timeout", request=request)
+    client_type = httpx.Client
+    monkeypatch.setattr(provider_module.httpx, "Client",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    config = GenerationSettings(base_url="https://provider.invalid/v1", api_key=secrets.token_urlsafe(24))
+    with pytest.raises(ProviderError, match="api_timeout"):
+        ImageProvider(config).generate([])
+    assert len(calls) == 1
+
+
+def test_download_rejects_private_and_non_https(monkeypatch):
+    monkeypatch.setattr(provider_module.socket, "getaddrinfo",
+                        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
+    for url in ("http://example.com/a", "https://example.com/a", "https://user@example.com/a",
+                "https://example.com:8443/a"):
+        with pytest.raises(ProviderError, match="download_failed"):
+            download_public_image(url, 1000)
+
+
+def test_download_revalidates_redirect_and_pins_address(monkeypatch):
+    hosts = []
+    def resolve(host, *args, **kwargs):
+        hosts.append(host)
+        address = "8.8.8.8" if host == "public.example" else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+    class Redirect:
+        def __init__(self, host, address):
+            assert host == "public.example" and address == "8.8.8.8"
+        def request(self, *args, **kwargs):
+            pass
+        def getresponse(self):
+            return self
+        status = 302
+        def getheader(self, name, default=None):
+            return "https://internal.example/image"
+        def close(self):
+            pass
+    monkeypatch.setattr(provider_module.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(provider_module, "PinnedHTTPSConnection", Redirect)
+    with pytest.raises(ProviderError, match="download_failed"):
+        download_public_image("https://public.example/image", 1000)
+    assert hosts == ["public.example", "internal.example"]
+
+
+def test_supervisor_with_local_mock_server(tmp_path, bootstrap_password):
+    calls = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            calls.append(self.rfile.read(int(self.headers["Content-Length"])))
+            payload = json.dumps({"choices": [{"message": {"images": [
+                {"b64_json": base64.b64encode(png()).decode()}]}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Explicit loopback-only test provider. Environment configuration requires HTTPS.
+        config = GenerationSettings(base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                                    api_key=secrets.token_urlsafe(24), timeout_seconds=30)
+        app = create_app(WebSettings(tmp_path / "data", cookie_secure=False, allowed_origins=("http://testserver",)),
+                         frontend_dir=tmp_path / "no-build", bootstrap_password=bootstrap_password,
+                         generation_settings=config)
+        with TestClient(app) as client:
+            headers = sign_in(client, "admin", bootstrap_password)
+            job_id = submit(client, headers, {"mode": "text_to_image", "prompt": "local mock"}).json()["job"]["id"]
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                job = client.get(f"/api/jobs/{job_id}").json()["job"]
+                if job["status"] not in ("queued", "running"):
+                    break
+                time.sleep(0.2)
+            assert job["status"] == "succeeded", job
+            assert len(calls) == 1 and len(job["results"]) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

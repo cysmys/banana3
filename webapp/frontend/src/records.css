@@ -1,0 +1,39 @@
+.records-backdrop {
+  position: fixed; inset: 0; z-index: 20; background: #0009; display: grid; place-items: center; padding: 12px;
+}
+.records-dialog {
+  width: min(900px, 100%); max-height: min(90dvh, 850px); overflow: auto; display: grid; gap: 12px;
+  padding: 18px; border: 1px solid #303747; border-radius: 16px; background: #14171f; color: #e6edf3;
+}
+.records-dialog header, .records-dialog footer, .records-filters {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.records-dialog header { justify-content: space-between; }
+.records-dialog h2, .records-dialog p { margin: 0; }
+.records-dialog label { display: flex; align-items: center; gap: 6px; }
+.records-dialog input, .records-dialog select {
+  background: #202530; color: #e6edf3; border: 1px solid #303747; border-radius: 8px; padding: 5px 8px;
+}
+.records-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(var(--size), 1fr)); }
+.records-grid.small { --size: 90px; }
+.records-grid.medium { --size: 145px; }
+.records-grid.large { --size: 220px; }
+.records-grid button { display: grid; gap: 5px; min-width: 0; padding: 6px; background: #202530; color: #cbd5df; border: 1px solid #303747; }
+.records-grid button.chosen { border-color: #f5c451; }
+.records-grid img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #101217; border-radius: 6px; }
+.record-preview { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.record-preview img { width: min(280px, 100%); max-height: 200px; object-fit: contain; }
+.record-preview a { color: #f5c451; }
+.usage-groups { display: grid; gap: 4px; font-size: 12px; color: #aab8c8; overflow-wrap: anywhere; }
+.usage-table { overflow: auto; }
+.usage-table table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+.usage-table th, .usage-table td { padding: 8px; border-bottom: 1px solid #303747; white-space: nowrap; }
+.settings-dialog { width: min(560px, 100%); }
+.settings-dialog form { display: grid; gap: 12px; }
+.settings-dialog form label { flex-wrap: wrap; }
+.settings-dialog form label input:not([type=checkbox]) { flex: 1; min-width: 140px; }
+.quota-notice {
+  position: fixed; z-index: 15; top: 58px; right: 14px; max-width: min(340px, 90vw);
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: #f5c451;
+  background: #252319; border: 1px solid #6d5928; border-radius: 10px; font-size: 13px;
+}

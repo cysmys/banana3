@@ -1,0 +1,63 @@
+:root {
+  font-family: Inter, "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  color: #e9eef5;
+  background: #101317;
+  color-scheme: dark;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 280px; min-height: 100vh; }
+.shell { min-height: 100vh; background: radial-gradient(#252c35 1px, transparent 1px) 0 0 / 24px 24px; }
+.topbar { min-height: 64px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; background: #15191f; border-bottom: 1px solid #2a3039; }
+.brand { font-size: 17px; font-weight: 700; }
+.mark, .eyebrow { color: #f4c64e; }
+.eyebrow { font-size: 11px; letter-spacing: .16em; font-weight: 700; }
+.content { max-width: 920px; margin: 0 auto; padding: clamp(24px, 7vh, 76px) 16px; }
+.card { padding: clamp(20px, 4vw, 40px); background: #171c22; border: 1px solid #303741; border-radius: 20px; }
+.login { max-width: 440px; margin: 0 auto; }
+h1 { margin: 10px 0; font-size: clamp(25px, 4vw, 36px); }
+h2 { margin: 0 0 10px; font-size: 23px; }
+.muted { color: #aab8c8; line-height: 1.6; }
+form { display: grid; gap: 14px; margin-top: 20px; }
+label { display: grid; gap: 6px; color: #c4ceda; font-size: 14px; }
+input { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #394452; border-radius: 8px; background: #11161c; color: #edf2f7; font: inherit; }
+input:focus-visible, button:focus-visible { outline: 2px solid #f4c64e; outline-offset: 2px; }
+button { padding: 9px 15px; border: 1px solid transparent; border-radius: 8px; background: #f4c64e; color: #171717; cursor: pointer; font: inherit; }
+button:disabled { opacity: .55; cursor: wait; }
+button.secondary { background: #202730; color: #d6e0ea; border-color: #394452; }
+.actions, .user-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.user-line { justify-content: space-between; }
+.error { color: #ff9e9e; }
+.success { color: #72d6a2; }
+.create-form, .reset-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.create-form label, .reset-form label { flex: 1 1 160px; }
+.user-list { margin-top: 24px; }
+.user-row { padding: 14px 0; border-top: 1px solid #303741; }
+.credit-dialog { width: min(460px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; padding: 22px; border: 1px solid #394452; border-radius: 14px; background: #171c22; color: #e9eef5; }
+.credit-dialog::backdrop { background: #0008; }
+.credit-entries { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
+
+.admin-shell { min-height: 100dvh; background: #0e1218; }
+.admin-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px max(16px, calc((100% - 1160px) / 2)); background: #171c22; border-bottom: 1px solid #303741; }
+.admin-header h1 { font-size: clamp(20px, 4vw, 26px); margin: 0; }
+.admin-header .actions, .admin-identity { min-width: 0; overflow-wrap: anywhere; }
+.admin-layout { display: grid; grid-template-columns: 188px minmax(0, 1fr); align-items: start; gap: 24px; max-width: 1210px; padding: 28px 20px; margin: auto; }
+.admin-nav { display: grid; gap: 5px; padding: 10px; background: #171c22; border: 1px solid #303741; border-radius: 14px; }
+.admin-nav button.secondary { min-width: 0; text-align: left; background: transparent; border-color: transparent; }
+.admin-nav button.secondary:hover { background: #242c37; }
+.admin-nav button[aria-current="page"] { background: #f4c64e1c; border-color: #f4c64e5c; color: #f8d473; font-weight: 700; }
+.admin-content { min-width: 0; overflow-wrap: anywhere; }
+.admin-content .card { padding: clamp(16px, 3vw, 32px); }
+.admin-content button, .admin-header button { min-height: 44px; }
+.admin-content form:not(.create-form):not(.reset-form) { max-width: 600px; }
+.admin-content textarea { width: 100%; padding: 10px 12px; background: #11161c; color: inherit; border: 1px solid #394452; border-radius: 8px; font: inherit; resize: vertical; }
+.admin-content .admin-checkbox { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.admin-checkbox input { width: auto; }
+.admin-user-name { flex-basis: 100%; }
+.admin-content .user-row .actions { margin-top: 4px; }
+@media (max-width: 680px) {
+  .admin-layout { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px; }
+  .admin-nav button.secondary { min-height: 44px; padding: 8px 5px; text-align: center; }
+  .admin-content input:not([type="checkbox"]), .admin-content textarea { font-size: 16px; }
+}

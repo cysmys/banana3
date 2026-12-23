@@ -1,0 +1,535 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { apiRequest, ApiError, requestKey, type Session } from './api'
+import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
+import { emptyEditor, type EditorState, type Shape } from './editor'
+import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
+import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
+import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
+import { assetUrl, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
+  type Asset, type Job, type JobInput, type Mode } from './workspaceApi'
+import './workspace.css'
+
+const errors: Record<string, string> = {
+  api_error: '生成服务请求失败', api_timeout: '生成服务请求超时', job_timeout: '任务超时',
+  provider_dns_failed: '服务商域名解析失败，请检查本机 DNS',
+  provider_address_blocked: '服务商域名解析到非公网地址，请检查 DNS 或代理的虚拟地址设置',
+  api_connection_error: '无法连接生成服务，请检查网络和 HTTPS 证书',
+  api_unauthorized: 'API Key 鉴权失败，请检查密钥',
+  api_forbidden: '服务商拒绝访问，请检查账号权限',
+  api_not_found: '接口不存在，请检查 Base URL 和模型',
+  api_rate_limited: '服务商请求频率受限，请稍后再试',
+  invalid_response: '生成服务未返回有效图片', download_failed: '生成图片下载失败',
+  save_failed: '生成图片保存失败', invalid_result: '生成图片格式无效',
+  dispatch_rejected: '任务已拒绝执行', worker_failed: '后台任务异常',
+  worker_stopped: '后台服务已停止', invalid_input: '原图或蒙版无效',
+}
+const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败。'
+const pendingName = (id: string) => `workspace-pending:${id}`
+function readPending(id: string): string | null {
+  try { return sessionStorage.getItem(pendingName(id)) } catch { return null }
+}
+function writePending(id: string, key: string | null) {
+  try {
+    if (key) sessionStorage.setItem(pendingName(id), key)
+    else sessionStorage.removeItem(pendingName(id))
+  } catch { /* Storage may be unavailable in private browsing. */ }
+}
+
+const paths: Record<string, string> = {
+  copy: 'M8 8h12v13H8z M4 16V3h12',
+  style: 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',
+  new: 'M6 3h8l4 4v14H6z M14 3v5h4 M9 14h6 M12 11v6',
+  open: 'M3 7h7l2 2h9l-3 11H3z M3 7V5h7l2 2h7v2',
+  clear: 'M4 17l9-11 6 5-8 9H7z M11 20h10',
+  export: 'M12 3v12 M7 10l5 5 5-5 M4 17v4h16v-4',
+  select: 'M5 3l14 10-7 1-3 7z',
+  brush: 'M14 4l6 3-9 10-5-4z M6 13c-4 2-1 5-4 7 6 1 9-1 9-3',
+  erase: 'M3 14l9-11 9 8-9 10H9z M8 9l9 8',
+  analyze: 'M9 3h6 M12 3v4 M4 9V5h4 M20 9V5h-4 M4 15v4h4 M20 15v4h-4 M9 12h6 M12 9v6',
+  annotate: 'M4 5h16v14H4z M4 9h3 M17 15h3',
+  edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
+  upscale: 'M4 10V4h6 M14 4h6v6 M4 14v6h6 M20 14v6h-6',
+}
+function Icon({ name }: { name: string }) {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
+}
+
+interface Props {
+  session: Session
+  onPanel: (panel: 'password') => void
+  onLogout: () => Promise<void>
+}
+
+export function Workspace({ session, onPanel, onLogout }: Props) {
+  const [mode, setMode] = useState<Mode>('text_to_image')
+  const [prompt, setPrompt] = useState('')
+  const [stylePicker, setStylePicker] = useState<StyleKind | null>(null)
+  const [promptStyle, setPromptStyle] = useState<StyleChoice | null>(null)
+  const [presetStyle, setPresetStyle] = useState<StyleChoice | null>(null)
+  const [ratio, setRatio] = useState('原图比例')
+  const [jobMenu, setJobMenu] = useState<string | null>(null)
+  const [resolution, setResolution] = useState('1K')
+  const [asset, setAsset] = useState<Asset | null>(null)
+  const [mask, setMask] = useState<Asset | null>(null)
+  const [editor, setEditor] = useState<EditorState>(emptyEditor)
+  const [toolMode, setToolMode] = useState<Tool>('select')
+  const [shape, setShape] = useState<Shape>('rect')
+  const [brushSize, setBrushSize] = useState(32)
+  const [regionSelection, setRegionSelection] = useState<number[]>([])
+  const [recordsTab, setRecordsTab] = useState<Exclude<RecordsTab, 'legacy'> | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [quota, setQuota] = useState<Quota | null>(null)
+  const [quotaNotice, setQuotaNotice] = useState(false)
+  const warned = useRef(false)
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [error, setError] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [thumbSize, setThumbSize] = useState<'small' | 'medium' | 'large'>('medium')
+  const [pending, setPending] = useState<string | null>(() => readPending(session.user.id))
+  const fileInput = useRef<HTMLInputElement>(null)
+  const maskInput = useRef<HTMLInputElement>(null)
+  const submitLock = useRef(false)
+  const autoSelect = useRef<string | null>(null)
+  const autoRevision = useRef(0)
+  const editorState = useRef(editor)
+  editorState.current = editor
+  const editorHandle = useRef<EditorHandle>(null)
+  const uploadedMask = useRef<{ revision: number; asset: Asset } | null>(null)
+  const mounted = useRef(true)
+  const csrf = session.csrf_token
+  const userId = session.user.id
+  const refreshQuota = useCallback(async (force = false) => {
+    try {
+      const [q, pref] = await Promise.all([
+        apiRequest<Quota>(force ? '/quota?refresh=true' : '/quota', { authenticated: true }),
+        apiRequest<{ low_quota_cny: string }>('/preferences', { authenticated: true }),
+      ])
+      if (!mounted.current) return
+      setQuota(q)
+      const threshold = Number(pref.low_quota_cny)
+      if (!warned.current && q.status === 'ok' && q.cny !== null && threshold > 0 && Number(q.cny) < threshold) {
+        warned.current = true; setQuotaNotice(true)
+      }
+    } catch {
+      if (mounted.current) setQuota({ status: 'unavailable', cny: null })
+    }
+  }, [])
+  useEffect(() => { void refreshQuota() }, [refreshQuota])
+  useEffect(() => {
+    const timer = window.setInterval(() => void refreshQuota(), 15000)
+    const focus = () => void refreshQuota()
+    window.addEventListener('focus', focus)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', focus) }
+  }, [refreshQuota])
+  const completedCredits = jobs.filter(job => job.status === 'succeeded' && job.mode !== 'analyze').map(job => job.id).sort().join(',')
+  useEffect(() => { if (completedCredits) void refreshQuota() }, [completedCredits, refreshQuota])
+  useEffect(() => {
+    if (!quotaNotice) return
+    const timer = window.setTimeout(() => setQuotaNotice(false), 10000)
+    return () => window.clearTimeout(timer)
+  }, [quotaNotice])
+  useEffect(() => {
+    if (!asset) return
+    const controller = new AbortController()
+    apiRequest<{ annotations: HistoryItem['metadata']['annotations'] }>(
+      `/assets/${asset.id}/annotations`, { authenticated: true, signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) editorHandle.current?.loadAnnotations(data.annotations ?? []) })
+      .catch(() => { /* Keep the image usable if annotation loading fails. */ })
+    return () => controller.abort()
+  }, [asset?.id])
+  const dirty = editor.hasMask || editor.annotations.length > 0
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  const remember = useCallback((key: string | null) => {
+    setPending(key); writePending(userId, key)
+  }, [userId])
+  const mergeJob = useCallback((job: Job) => {
+    setJobs(current => [job, ...current.filter(item => item.id !== job.id)]
+      .sort((a, b) => b.created_at - a.created_at))
+  }, [])
+
+  const checkPending = useCallback(async (key: string) => {
+    try {
+      const job = await lookupJob(key)
+      if (!mounted.current) return
+      mergeJob(job); remember(null); setError('')
+    } catch (err) {
+      if (mounted.current && !(err instanceof ApiError && err.status === 404)) setError(errorText(err))
+    }
+  }, [mergeJob, remember])
+
+  useEffect(() => {
+    mounted.current = true
+    let stopped = false, fetching = false, first = true
+    async function refresh() {
+      if (fetching) return
+      fetching = true
+      try {
+        const [recent, active] = await Promise.all([getJobs(), getJobs(true)])
+        if (stopped) return
+        const combined = [...active, ...recent.filter(job => !active.some(item => item.id === job.id))]
+          .sort((a, b) => b.created_at - a.created_at)
+        setJobs(combined); setPollError('')
+        if (first) {
+          first = false
+          const result = combined.find(job => job.status === 'succeeded' && job.results.length)
+          if (result) setAsset(current => current ?? result.results[0])
+        }
+        if (autoSelect.current) {
+          const selected = combined.find(job => job.id === autoSelect.current)
+          if (selected && !isActive(selected)) {
+            if (selected.status === 'succeeded' && selected.results[0] && editorState.current.revision === autoRevision.current) {
+              setAsset(selected.results[0]); setMask(null); setToolMode('select'); uploadedMask.current = null
+            }
+            autoSelect.current = null
+          }
+        }
+      } catch (err) {
+        if (!stopped) setPollError(errorText(err))
+      } finally { fetching = false }
+    }
+    void refresh()
+    const saved = readPending(userId)
+    if (saved) void checkPending(saved)
+    const timer = window.setInterval(() => void refresh(), 3000)
+    const focus = () => void refresh()
+    window.addEventListener('focus', focus)
+    return () => {
+      stopped = true; mounted.current = false
+      window.clearInterval(timer); window.removeEventListener('focus', focus)
+    }
+  }, [userId, checkPending])
+
+  function selectAsset(next: Asset) {
+    if (asset?.id === next.id) return true
+    if ((editor.hasMask || editor.annotations.length) && !window.confirm('切换原图会清除当前画布编辑，是否继续？')) return false
+    autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null); setPresetStyle(null)
+    setEditor(emptyEditor); setToolMode('select'); setRegionSelection([]); setMode('image_to_image'); setError('')
+    return true
+  }
+  function restore(item: HistoryItem) {
+    if (asset?.id === item.id && dirty && !window.confirm('恢复参数会替换当前标注，是否继续？')) return
+    if (!selectAsset(item)) return
+    const meta = item.metadata
+    setPrompt(meta.prompt ?? '')
+    if (meta.aspect_ratio && ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '原图比例'].includes(meta.aspect_ratio)) setRatio(meta.aspect_ratio)
+    if (meta.resolution && ['1K', '2K', '4K'].includes(meta.resolution)) setResolution(meta.resolution)
+    setMode('image_to_image'); setToolMode('select')
+    if (asset?.id === item.id) {
+      void apiRequest<{ annotations: HistoryItem['metadata']['annotations'] }>(`/assets/${item.id}/annotations`, { authenticated: true })
+        .then(data => editorHandle.current?.loadAnnotations(data.annotations ?? []))
+    }
+    setRecordsTab(null)
+  }
+  function changeMode(next: Mode) {
+    setMode(next); setError('')
+    if (next !== 'image_to_image') setPresetStyle(null)
+    if (next === 'upscale' && resolution === '1K') setResolution('2K')
+  }
+  function clearCanvas(resetPrompt = false) {
+    if ((editor.hasMask || editor.annotations.length) && !window.confirm('清空画布会丢弃当前编辑，是否继续？')) return
+    autoSelect.current = null; uploadedMask.current = null
+    setAsset(null); setMask(null); setMode('text_to_image'); setError('')
+    setEditor(emptyEditor); setToolMode('select'); setRegionSelection([])
+    setPresetStyle(null)
+    if (resetPrompt) { setPrompt(''); setPromptStyle(null) }
+  }
+  async function uploadReference(file: File): Promise<string | null> {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
+      setError('请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。'); return null
+    }
+    setUploading(true); setError('')
+    try {
+      const bitmap = await createImageBitmap(file)
+      const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+      const context = canvas.getContext('2d')
+      if (!context) { bitmap.close(); throw new Error('无法处理参考图') }
+      context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height)
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close()
+      const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+        value => value ? resolve(value) : reject(new Error('参考图转换失败')), 'image/jpeg', .82))
+      const uploaded = await uploadAsset(new File([blob], 'reference.jpg', { type: 'image/jpeg' }), 'upload', csrf)
+      return uploaded.id
+    } catch (err) { setError(errorText(err)); return null } finally { setUploading(false) }
+  }
+  async function upload(file: File, kind: 'upload' | 'mask') {
+    if (uploading) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
+      setError('请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。'); return
+    }
+    if (kind === 'mask' && !asset) { setError('请先打开原图。'); return }
+    setUploading(true); setError('')
+    try {
+      const uploaded = await uploadAsset(file, kind, csrf)
+      if (!mounted.current) return
+      if (kind === 'mask') {
+        if (uploaded.width !== asset?.width || uploaded.height !== asset?.height) {
+          setError('蒙版尺寸须与原图一致。'); return
+        }
+        setMask(uploaded)
+      } else selectAsset(uploaded)
+    } catch (err) { if (mounted.current) setError(errorText(err)) } finally { if (mounted.current) setUploading(false) }
+  }
+
+  async function queue(body: JobInput, localMask = false) {
+    if (submitLock.current || pending) return
+    submitLock.current = true; setBusy(true); setError('')
+    const revision = editorState.current.revision
+    try {
+      if (localMask) {
+        if (uploadedMask.current?.revision !== revision) {
+          const file = await editorHandle.current?.exportMask()
+          if (!file) throw new Error('蒙版为空。')
+          uploadedMask.current = { revision, asset: await uploadAsset(file, 'mask', csrf) }
+        }
+        if (!mounted.current) return
+        body.mask_asset_id = uploadedMask.current.asset.id
+      }
+      const key = requestKey()
+      remember(key)
+      const job = await submitJob(body, csrf, key)
+      if (!mounted.current) { writePending(userId, null); return }
+      remember(null)
+      if (body.mode !== 'analyze') { autoSelect.current = job.id; autoRevision.current = revision }
+      mergeJob(job)
+    } catch (err) {
+      if (err instanceof ApiError && ((err.status >= 400 && err.status < 500) ||
+        err.code === 'provider_unconfigured' || err.code === 'vision_unconfigured')) {
+        remember(null)
+      }
+      if (mounted.current) setError(errorText(err))
+    } finally {
+      submitLock.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }
+
+  async function generate(event?: FormEvent) {
+    event?.preventDefault()
+    if (busy || jobs.some(job => isActive(job) && job.mode !== 'analyze')) return
+    if (quota?.available_cny !== undefined && quota.price_cny !== undefined && Number(quota.available_cny) < Number(quota.price_cny)) {
+      setError('剩余额度不足，无法生图，请联系管理员充值。'); return
+    }
+    if (mode !== 'upscale' && !prompt.trim() && !promptStyle && !(mode === 'image_to_image' && (presetStyle || editor.annotations.length))) {
+      setError('请输入提示词。'); return
+    }
+    if (mode !== 'text_to_image' && !asset) { setError('请先打开或选择原图。'); return }
+    if (mode === 'inpaint' && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
+    const body: JobInput = { mode, prompt: prompt.trim(), aspect_ratio: ratio, resolution }
+    if (promptStyle) { body.prompt_style_name = promptStyle.name; body.prompt_style_prompt = promptStyle.prompt }
+    if (presetStyle && mode === 'image_to_image') { body.style_name = presetStyle.name; body.style_prompt = presetStyle.prompt }
+    if (mode !== 'text_to_image' && asset) body.source_asset_id = asset.id
+    if (mode === 'inpaint' && !editor.hasMask && mask) body.mask_asset_id = mask.id
+    if (mode === 'image_to_image' && editor.annotations.length) body.annotations = editor.annotations
+    await queue(body, mode === 'inpaint' && editor.hasMask)
+  }
+
+  function chooseTool(next: Tool) {
+    if (!asset && next !== 'select') { setError('请先打开或选择原图。'); return }
+    setToolMode(next); setError('')
+    if (next === 'brush' || next === 'eraser') { setMode('inpaint'); setPresetStyle(null) }
+    if (next === 'annotate') setMode('image_to_image')
+  }
+  function analyze() {
+    if (!asset) { setError('请先打开或选择原图。'); return }
+    void queue({ mode: 'analyze', prompt: '', aspect_ratio: ratio, resolution, source_asset_id: asset.id })
+  }
+
+  useEffect(() => {
+    function shortcuts(event: KeyboardEvent) {
+      if (document.querySelector('.workbench')?.closest('[hidden]') || document.querySelector('[aria-modal="true"]')) return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
+        event.preventDefault(); fileInput.current?.click()
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && asset) {
+        event.preventDefault()
+        const link = document.createElement('a'); link.href = assetUrl(asset.id); link.download = `${asset.id}.png`; link.click()
+      }
+    }
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  }, [asset])
+
+  const results = jobs.flatMap(job => job.results.map(item => ({ asset: item, job })))
+  const active = jobs.filter(isActive)
+  const generating = busy || active.some(job => job.mode !== 'analyze')
+  const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
+  const analysis = analysisJob?.analysis ?? []
+  useEffect(() => { setRegionSelection([]) }, [analysisJob?.id])
+  const tool = (name: string, label: string, action?: () => void, selected = false) =>
+    <button key={name} type="button" className={selected ? 'tool selected' : 'tool'} disabled={!action}
+      title={action ? label : `${label} · 后续阶段支持`} aria-label={label} onClick={action}><Icon name={name} /></button>
+  return <div className="workbench">
+    <header className="workbar">
+      <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
+      <div className="bar-group">
+        <button className="ghost" onClick={() => clearCanvas(true)}><Icon name="new" />新建画布</button>
+        <button className="ghost" disabled={uploading} onClick={() => fileInput.current?.click()}><Icon name="open" />打开图片</button>
+        <button className="ghost" disabled={!asset} onClick={() => clearCanvas()}><Icon name="clear" />清空画布</button>
+      </div>
+      <div className="bar-spacer" />
+      <div className="bar-group">
+        {asset ? <a className="ghost" href={assetUrl(asset.id)} download={`${asset.id}.png`}><Icon name="export" />导出</a> :
+          <button className="ghost" disabled><Icon name="export" />导出</button>}
+        <button className="ghost" disabled={!editor.canUndo} onClick={() => editorHandle.current?.undo()}>撤销</button>
+        <button className="ghost" disabled={!editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
+        <button className="ghost" onClick={() => setRecordsTab('history')}>历史记录</button>
+        <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
+        <button className="ghost quota-pill" onClick={() => setSettingsOpen(true)} title="个人剩余额度">
+          剩余额度：{quotaLabel(quota)}</button>
+        <button className="ghost" onClick={() => setSettingsOpen(true)}>设置</button>
+        <details className="account-menu"><summary>设置 · {session.user.username}</summary>
+          <div className="account-pop">
+            <button className="secondary" onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); onPanel('password') }}>修改密码</button>
+            <button className="secondary" onClick={() => {
+              if (dirty && !window.confirm('退出会丢弃当前画布编辑，是否继续？')) return
+              void onLogout().catch(err => setError(errorText(err)))
+            }}>退出登录</button>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div className={`work-body ${collapsed ? 'history-collapsed' : ''}`}>
+      <section className="viewport">
+        <CanvasViewport key={asset?.id ?? 'empty'} ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
+          uploadReference={uploadReference}
+          brushSize={brushSize} onEditorChange={setEditor} onError={setError} regions={analysis}
+          onOpen={() => fileInput.current?.click()} onDropFile={file => void upload(file, 'upload')} />
+        <aside className="toolstrip" aria-label="画布工具">
+          {tool('select', '选择与平移', () => chooseTool('select'), toolMode === 'select')}
+          {tool('brush', '画笔', () => chooseTool('brush'), toolMode === 'brush')}
+          {tool('erase', '橡皮擦', () => chooseTool('eraser'), toolMode === 'eraser')}
+          <span className="tool-divider" />
+          {tool('analyze', '智能分析', analyze)}
+          {tool('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
+          {tool('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
+          {tool('style', '调整风格', () => {
+            if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
+            setStylePicker('preset')
+          }, !!presetStyle)}
+          {tool('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
+        </aside>
+        {(toolMode === 'brush' || toolMode === 'eraser' || toolMode === 'annotate') && <div className="tool-options">
+          {toolMode === 'annotate' ? <>
+            <label>标注形状 <select value={shape} onChange={e => setShape(e.target.value as Shape)}>
+              <option value="rect">矩形</option><option value="ellipse">椭圆</option><option value="polygon">多边形</option>
+            </select></label><small>{shape === 'polygon' ? '单击添加顶点，双击或右键结束' : '拖动绘制，拖动控制点调整'}</small>
+          </> : <><label>画笔大小 <input type="range" min="4" max="220" value={brushSize}
+            onChange={e => setBrushSize(Number(e.target.value))} /> {brushSize}px</label>
+            <button className="secondary" disabled={!editor.hasMask} onClick={() => editorHandle.current?.clearMask()}>清除蒙版</button></>}
+        </div>}
+        {!!analysis.length && <div className="analysis-panel">
+          <strong>分析区域</strong>
+          {analysis.map((region, i) => <label key={i}><input type="checkbox" checked={regionSelection.includes(i)}
+            onChange={e => setRegionSelection(current => e.target.checked ? [...current, i] : current.filter(n => n !== i))} />
+            {region.name}</label>)}
+          <button className="secondary" disabled={!regionSelection.length} onClick={() => {
+            editorHandle.current?.addRegions(analysis.filter((_, i) => regionSelection.includes(i)))
+            setRegionSelection([]); chooseTool('brush')
+          }}>加入蒙版</button>
+        </div>}
+        <form className={generating ? 'console generating' : 'console'} onSubmit={event => { if (generating) event.preventDefault(); else void generate(event) }}>
+          <div className="console-head"><span className="mode-tag">{modeLabels[mode]}</span>
+            <span className="console-hint">Ctrl + Enter 生成</span></div>
+          <textarea aria-label="提示词" value={prompt} maxLength={8000} placeholder={mode === 'upscale' ? '可选，输入放大补充要求…' : '输入提示词，描述希望生成或修改的效果…'}
+            onChange={event => setPrompt(event.target.value)}
+            onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void generate() } }} />
+          <div className="console-controls">
+            <button type="button" className="secondary" onClick={() => setStylePicker('prompt')}>选择生成风格</button>
+            {promptStyle && <button type="button" className="secondary" onClick={() => setPromptStyle(null)}>{promptStyle.name} ×</button>}
+            {presetStyle && mode === 'image_to_image' && <button type="button" className="secondary"
+              onClick={() => setPresetStyle(null)}>调整风格 · {presetStyle.name} ×</button>}
+            <select aria-label="操作模式" value={mode} onChange={event => changeMode(event.target.value as Mode)}>
+              {(['text_to_image', 'image_to_image', 'inpaint', 'upscale'] as Mode[]).map(value =>
+                <option key={value} value={value}>{modeLabels[value]}</option>)}
+            </select>
+            <select aria-label="画面比例" value={ratio} onChange={event => setRatio(event.target.value)}>
+              {['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '原图比例'].map(value => <option key={value}>{value}</option>)}
+            </select>
+            <select aria-label="分辨率" value={resolution} onChange={event => setResolution(event.target.value)}>
+              {(mode === 'upscale' ? ['2K', '4K'] : ['1K', '2K', '4K']).map(value => <option key={value}>{value}</option>)}
+            </select>
+            {mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
+              onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
+            <div className="bar-spacer" />
+            <button className="generate" disabled={generating || uploading || !!pending ||
+              (quota?.available_cny !== undefined && quota.price_cny !== undefined && Number(quota.available_cny) < Number(quota.price_cny))}>
+              {generating ? '正在生成' : '生图'}</button>
+          </div>
+          {mode !== 'text_to_image' && <div className="source-note">{asset ? `原图 ${asset.width} × ${asset.height}` : '请先打开原图'}
+            {mode === 'inpaint' && (editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
+            {mode === 'image_to_image' && !!editor.annotations.length && ` · ${editor.annotations.length} 个空间标注`}</div>}
+          {editor.warning && <p className="error console-error" role="status">{editor.warning}</p>}
+          {error && <p className="error console-error" role="alert">{error}</p>}
+          {pending && !busy && <div className="pending-notice">上次提交结果未确认。
+            <button type="button" className="secondary" onClick={() => void checkPending(pending)}>查询任务</button>
+            <button type="button" className="secondary" onClick={() => {
+              if (window.confirm('上次请求可能已执行。确认放弃该提交标识？再次生成可能重复计费。')) remember(null)
+            }}>解除锁定</button></div>}
+        </form>
+        <input ref={fileInput} hidden type="file" accept="image/png,image/jpeg,image/webp"
+          onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file, 'upload') }} />
+        <input ref={maskInput} hidden type="file" accept="image/png,image/jpeg,image/webp"
+          onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file, 'mask') }} />
+      </section>
+      <aside className="history-rail">
+        <div className="rail-header"><button className="rail-toggle" title="折叠或展开任务栏" onClick={() => setCollapsed(!collapsed)}>{collapsed ? '‹' : '›'}</button>
+          {!collapsed && <strong>最近任务</strong>}</div>
+        {!collapsed && <>
+          <div className="thumb-control"><label>缩略图 <select value={thumbSize} onChange={event => setThumbSize(event.target.value as typeof thumbSize)}>
+            <option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label></div>
+          <div className="rail-scroll">
+            {pollError && <p className="error" role="alert">{pollError}</p>}
+            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{modeLabels[job.mode]} · {statusLabels[job.status]}</div>)}
+            {jobs.filter(job => !isActive(job) && job.status !== 'succeeded').map(job =>
+              <div className="job-item" key={job.id} onContextMenu={event => {
+                event.preventDefault(); setJobMenu(jobMenu === job.id ? null : job.id)
+              }}>{modeLabels[job.mode]} · {statusLabels[job.status]}<small>{errors[job.error_code ?? ''] ?? '任务未完成'}</small>
+                {jobMenu === job.id && <button type="button" className="secondary" onClick={() => {
+                  if (!window.confirm('从最近任务移除这条失败记录？使用日志会保留。')) return
+                  void apiRequest(`/jobs/${job.id}/hide`, { method: 'POST', csrf }).then(() => {
+                    setJobs(current => current.filter(item => item.id !== job.id)); setJobMenu(null)
+                  }).catch(err => setError(errorText(err)))
+                }}>删除记录</button>}
+              </div>)}
+            <div className={`thumb-list ${thumbSize}`}>
+              {results.map(({ asset: item, job }) => <div className="thumb-card" key={item.id}><button className={asset?.id === item.id ? 'thumb selected' : 'thumb'}
+                onClick={() => selectAsset(item)} title={`${modeLabels[job.mode]} · ${item.width}×${item.height}`}>
+                <img src={thumbnailUrl(item.id)} alt="生成结果" loading="lazy" decoding="async" />
+                <small>{item.width} × {item.height}{job.prompt && <span className="job-prompt">{job.prompt}</span>}</small>
+              </button>{job.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
+                onClick={() => setPrompt(job.prompt ?? '')}><Icon name="copy" /></button>}</div>)}
+            </div>
+            {!jobs.length && !pollError && <p className="rail-empty">生成的图片将在这里显示。</p>}
+          </div>
+        </>}
+      </aside>
+    </div>
+    {recordsTab && <RecordsDialog key={recordsTab} tab={recordsTab} session={session}
+      onClose={() => setRecordsTab(null)} onRestore={restore} />}
+    {stylePicker && <StylePicker key={stylePicker} kind={stylePicker} onClose={() => setStylePicker(null)}
+      onSelect={style => {
+        if (stylePicker === 'prompt') setPromptStyle(style)
+        else { setPresetStyle(style); setMode('image_to_image'); setToolMode('select') }
+        setStylePicker(null); setError('')
+      }} />}
+    {settingsOpen && <SettingsDialog session={session} quota={quota} onClose={() => setSettingsOpen(false)}
+      onSaved={() => void refreshQuota()} onRefresh={() => void refreshQuota(true)} />}
+    {quotaNotice && <div className="quota-notice" role="status">
+      <span>剩余额度 {quotaLabel(quota)}，已低于个人提醒阈值。</span>
+      <button className="secondary" aria-label="关闭额度提醒" onClick={() => setQuotaNotice(false)}>关闭</button>
+    </div>}
+  </div>
+}

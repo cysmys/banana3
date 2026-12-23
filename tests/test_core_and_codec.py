@@ -243,11 +243,12 @@ def test_compose_guided_and_bw_mask_and_prompt_builder():
     assert infer_aspect_ratio_label(1920, 1080) == "16:9"
 
 
-def test_hit_test_bboxes_nested_priority():
+def test_hit_test_bboxes_only_center_dots():
     outer = BBoxItem(name="整面橱柜", ymin=0.1, xmin=0.1, ymax=0.9, xmax=0.9)
     inner = BBoxItem(name="水龙头", ymin=0.4, xmin=0.4, ymax=0.5, xmax=0.5)
     idx = hit_test_bboxes([outer, inner], 0.45, 0.45)
     assert idx == 1
-    idx_outer = hit_test_bboxes([outer, inner], 0.2, 0.2)
+    idx_outer = hit_test_bboxes([outer, inner], 0.5, 0.5)
     assert idx_outer == 0
+    assert hit_test_bboxes([outer, inner], 0.2, 0.2) is None
     assert hit_test_bboxes([outer, inner], 0.99, 0.99) is None

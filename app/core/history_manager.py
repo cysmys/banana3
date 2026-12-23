@@ -26,9 +26,9 @@ class CanvasSnapshot:
     original_image: Optional[QImage]
     mask_image: Optional[QImage]
     bboxes: List[BBoxItem] = field(default_factory=list)
-    annotations: List[SpatialAnnotation] = field(default_factory=list)
     mode: EditMode = EditMode.TEXT_TO_IMAGE
     description: str = ""
+    annotations: List[SpatialAnnotation] = field(default_factory=list)
 
     def clone(self) -> "CanvasSnapshot":
         """生成独立的状态拷贝，防止外部修改污染栈内历史。"""

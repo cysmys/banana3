@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """图像格式转换、Base64 Data URL 编解码以及局部修图引导图/黑白 Mask 合成。"""
 
-import base64
 import io
 import math
 from typing import List, Optional, Tuple
@@ -10,6 +9,7 @@ from PIL import Image, ImageDraw
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 
+from app.api.pillow_codec import pil_to_data_url
 from app.core.models import BBoxItem, SpatialAnnotation
 
 
@@ -45,22 +45,6 @@ def bytes_to_qimage(raw_bytes: bytes) -> QImage:
         raise ValueError("图片字节流为空")
     with Image.open(io.BytesIO(raw_bytes)) as img:
         return pil_to_qimage(img)
-
-
-def pil_to_data_url(pil_img: Image.Image, fmt: str = "PNG", quality: int = 85) -> str:
-    """将 Pillow Image 编码为标准 Base64 Data URL。"""
-    buf = io.BytesIO()
-    fmt_upper = fmt.upper()
-    save_img = pil_img
-    if fmt_upper in ("JPEG", "JPG") and pil_img.mode not in ("RGB", "L"):
-        save_img = pil_img.convert("RGB")
-    if fmt_upper in ("JPEG", "JPG"):
-        save_img.save(buf, format="JPEG", quality=max(1, min(100, quality)), optimize=True)
-    else:
-        save_img.save(buf, format=fmt_upper)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    mime = "image/jpeg" if fmt_upper in ("JPEG", "JPG") else f"image/{fmt.lower()}"
-    return f"data:{mime};base64,{b64}"
 
 
 def qimage_to_data_url(qimg: QImage, max_edge: int = 0, fmt: str = "PNG", quality: int = 85) -> str:

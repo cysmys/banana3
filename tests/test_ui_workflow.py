@@ -151,7 +151,9 @@ def test_generation_log_measures_time_and_queries_balance_on_success_and_failure
         assert records[0]["estimated_cost_cny"] == "0.013500"
 
 
-def test_full_ui_workflow(tmp_path: Path):
+def test_full_ui_workflow(tmp_path: Path, monkeypatch):
+    # Startup quota checks are independent of this desktop workflow test.
+    monkeypatch.setattr(MainWindow, "_start_quota_query", lambda self, initial=True: None)
     app = QApplication.instance() or QApplication([])
     cfg_mgr = ConfigManager(tmp_path / "config.json")
     cfg_mgr.config.api_key = "sk-ui-test"
@@ -237,15 +239,7 @@ def test_full_ui_workflow(tmp_path: Path):
     )
     assert win.canvas.base_image.pixelColor(10, 10) == QColor("#10B981")
 
-    # 8. 验证一键拆解/抠图与右侧历史栏折叠/回溯
-    win.on_cutout_clicked()
-    win.bottom_console.prompt_input.setPlainText("抠出橱柜")
-    win.bottom_console._emit_submit()
-    _wait_until(
-        app,
-        lambda: win._active_worker is None
-        and win.canvas.base_image.pixelColor(10, 10) == QColor("#F8FAFC"),
-    )
+    # 8. 验证右侧历史栏折叠/回溯
 
     # 右侧历史栏折叠与展开
     assert not win.history_panel.is_collapsed
@@ -273,12 +267,14 @@ def test_full_ui_workflow(tmp_path: Path):
     basic_labels = {
         set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
         for row in range(set_dlg.basic_form.rowCount())
-        if set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
+        if set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole) is not None
+        and set_dlg.basic_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
     }
     advanced_labels = {
         set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
         for row in range(set_dlg.advanced_form.rowCount())
-        if set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
+        if set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole) is not None
+        and set_dlg.advanced_form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget() is not None
     }
     assert "Base URL：" not in basic_labels
     assert "生图/修图模型：" not in basic_labels

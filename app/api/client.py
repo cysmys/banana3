@@ -9,6 +9,7 @@ from typing import Callable, List, Optional, Tuple
 import httpx
 from PySide6.QtGui import QImage
 
+from app.api.chat_payload import build_chat_payload
 from app.api.image_codec import bytes_to_qimage, extract_region_dominant_colors
 from app.api.prompt_builder import build_analyze_messages, build_generation_messages
 from app.api.response_parser import (
@@ -250,14 +251,7 @@ class NanoBananaClient:
             raise ApiClientError("尚未配置 API Key，请先在右上角【设置】中填写。")
 
         url = f"{self._base_url()}/chat/completions"
-        chosen_model = (model_override or self.config.model).strip() or "gemini-nano-banana-3"
-        payload = {
-            "model": chosen_model,
-            "messages": messages,
-            "stream": False,
-        }
-        if extra_params:
-            payload.update(extra_params)
+        payload = build_chat_payload(model_override or self.config.model, messages, extra_params)
 
         timeout = httpx.Timeout(float(max(15, self.config.timeout_seconds)), connect=20.0)
         try:

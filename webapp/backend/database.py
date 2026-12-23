@@ -1,0 +1,167 @@
+"""Versioned SQLite schema for Web accounts. Desktop databases are never opened."""
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+MIGRATIONS = (
+    (
+        """CREATE TABLE users (
+            id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','user')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+            created_at INTEGER NOT NULL, password_changed_at INTEGER NOT NULL
+        )""",
+        """CREATE TABLE sessions (
+            token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            csrf_token TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX sessions_user_idx ON sessions(user_id)",
+        "CREATE INDEX sessions_expiry_idx ON sessions(expires_at)",
+        """CREATE TABLE login_attempts (
+            id INTEGER PRIMARY KEY, scope TEXT NOT NULL, created_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX login_attempts_scope_idx ON login_attempts(scope, created_at)",
+        "CREATE INDEX login_attempts_time_idx ON login_attempts(created_at)",
+    ),
+    (
+        """CREATE TABLE assets (
+            id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
+            kind TEXT NOT NULL CHECK(kind IN ('upload','mask','result')),
+            width INTEGER NOT NULL, height INTEGER NOT NULL, size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL, created_at INTEGER NOT NULL, job_id TEXT
+        )""",
+        "CREATE INDEX assets_owner_idx ON assets(owner_id, created_at)",
+        """CREATE TABLE generation_jobs (
+            id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
+            idempotency_key TEXT NOT NULL, fingerprint TEXT NOT NULL, request_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','timed_out')),
+            created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
+            deadline INTEGER, run_token TEXT, dispatched_at INTEGER, error_code TEXT,
+            usage_json TEXT, UNIQUE(owner_id, idempotency_key)
+        )""",
+        "CREATE INDEX jobs_queue_idx ON generation_jobs(status, created_at)",
+        "CREATE INDEX jobs_owner_idx ON generation_jobs(owner_id, created_at)",
+        "CREATE INDEX assets_job_idx ON assets(job_id)",
+    ),
+    (
+        "ALTER TABLE generation_jobs ADD COLUMN analysis_json TEXT",
+    ),
+    (
+        "ALTER TABLE generation_jobs ADD COLUMN duration_seconds REAL",
+        "ALTER TABLE generation_jobs ADD COLUMN provider_origin TEXT",
+        """CREATE TABLE history_metadata (
+            asset_id TEXT PRIMARY KEY REFERENCES assets(id), metadata_json TEXT NOT NULL
+        )""",
+        """CREATE TABLE legacy_imports (
+            source_key TEXT PRIMARY KEY, category TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id),
+            source_sha256 TEXT NOT NULL, target_id TEXT NOT NULL, imported_at INTEGER NOT NULL
+        )""",
+        """CREATE TABLE imported_usage (
+            id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), completed_at INTEGER NOT NULL,
+            operation_type TEXT NOT NULL, succeeded INTEGER NOT NULL, duration_seconds REAL,
+            provider_origin TEXT, actual_cost TEXT, actual_currency TEXT, actual_cost_cny TEXT,
+            estimated_cost_cny TEXT, quota_consumed TEXT, quota_unit TEXT, quota_currency TEXT,
+            source_metadata_json TEXT
+        )""",
+        """CREATE TABLE legacy_batches (
+            id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), fingerprint TEXT NOT NULL,
+            report_json TEXT NOT NULL, result_json TEXT NOT NULL, imported_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX imported_usage_owner_time ON imported_usage(owner_id, completed_at)",
+        "CREATE INDEX assets_history_idx ON assets(owner_id, created_at, id)",
+    ),
+    (
+        """CREATE TABLE server_provider_config (
+            id INTEGER PRIMARY KEY CHECK(id=1), base_url TEXT NOT NULL, model TEXT NOT NULL,
+            vision_model TEXT NOT NULL, key_source TEXT NOT NULL CHECK(key_source IN ('env','stored','none')),
+            encrypted_key TEXT, updated_at INTEGER NOT NULL
+        )""",
+        """CREATE TABLE user_preferences (
+            user_id TEXT PRIMARY KEY REFERENCES users(id), low_quota_cny TEXT NOT NULL DEFAULT '20.00'
+        )""",
+    ),
+    (
+        """CREATE TABLE hidden_jobs (
+            job_id TEXT PRIMARY KEY REFERENCES generation_jobs(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL REFERENCES users(id)
+        )""",
+    ),
+    (
+        """CREATE TABLE asset_annotations (
+            asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL REFERENCES users(id), annotations_json TEXT NOT NULL
+        )""",
+    ),
+    (
+        """CREATE TABLE user_provider_keys (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            encrypted_key TEXT NOT NULL, base_origin TEXT NOT NULL
+        )""",
+    ),
+    (
+        "ALTER TABLE users ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        """CREATE TABLE credit_wallets (user_id TEXT PRIMARY KEY REFERENCES users(id),
+            balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0))""",
+        """CREATE TABLE credit_settings (id INTEGER PRIMARY KEY CHECK(id=1),
+            price_cents INTEGER NOT NULL CHECK(price_cents > 0))""",
+        "INSERT INTO credit_settings VALUES (1, 40)",
+        """CREATE TABLE credit_ledger (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+            kind TEXT NOT NULL CHECK(kind IN ('initial','topup','generation')), amount_cents INTEGER NOT NULL,
+            balance_cents INTEGER NOT NULL, created_at INTEGER NOT NULL, actor_id TEXT REFERENCES users(id),
+            job_id TEXT UNIQUE REFERENCES generation_jobs(id), request_key TEXT UNIQUE)""",
+        "CREATE INDEX credit_ledger_user_time ON credit_ledger(user_id, created_at DESC, id DESC)",
+        """CREATE TABLE job_credit (job_id TEXT PRIMARY KEY REFERENCES generation_jobs(id),
+            price_cents INTEGER NOT NULL CHECK(price_cents > 0))""",
+        "INSERT INTO credit_wallets SELECT id, 2000 FROM users",
+        """INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+            SELECT id,'initial',2000,2000,CAST(strftime('%s','now') AS INTEGER) FROM users""",
+        """CREATE TRIGGER new_user_credit AFTER INSERT ON users BEGIN
+            INSERT INTO credit_wallets VALUES (NEW.id,2000);
+            INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+            VALUES (NEW.id,'initial',2000,2000,NEW.created_at); END""",
+    ),
+)
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=10000")
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def migrate(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+        with self.transaction() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > len(MIGRATIONS):
+                raise RuntimeError("账号数据库版本高于当前程序支持的版本")
+            for index in range(version, len(MIGRATIONS)):
+                for statement in MIGRATIONS[index]:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version={index + 1}")

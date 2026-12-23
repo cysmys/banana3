@@ -1,0 +1,347 @@
+// Local browser test. All API requests are handled by this in-process mock.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { createServer as httpServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+import { createServer as viteServer } from 'vite'
+import react from '@vitejs/plugin-react'
+
+const browserPath = process.env.NB_TEST_BROWSER || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+].find(existsSync)
+if (!browserPath) throw new Error('Set NB_TEST_BROWSER to a Chrome/Chromium executable path.')
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+const admin = { id: randomUUID(), username: 'admin', role: 'admin', enabled: true, created_at: 1 }
+const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1 }
+const assets = new Map(), assetData = new Map(), jobs = new Map(), keys = new Map()
+const submittedBodies = []
+const usageRanges = []
+let threshold = '20.00'
+let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
+  has_key: true, key_source: 'stored', can_store_key: true }
+let submitted = 0, uncertain = false
+function json(res, status, value, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json', ...headers })
+  res.end(JSON.stringify(value))
+}
+const api = httpServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  const path = url.pathname
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const body = Buffer.concat(chunks)
+  if (path === '/api/auth/login') {
+    const account = JSON.parse(body).username === admin.username ? admin : user
+    return json(res, 200, { user: account, csrf_token: 'mock-csrf' }, { 'Set-Cookie': `mock_session=${account.role}; HttpOnly; Path=/` })
+  }
+  const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
+  if (!role) return json(res, 401, { error: { code: 'unauthenticated' } })
+  if (path === '/api/auth/session') return json(res, 200, { user: role === 'admin' ? admin : user, csrf_token: 'mock-csrf' })
+  if (path === '/api/styles/prompt' || path === '/api/styles/preset') return json(res, 200, {
+    styles: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
+  })
+  if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === '/api/admin/credits/price') return json(res, 200, { price_cny: '0.40' })
+  if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56' })
+  if (path === '/api/preferences') {
+    if (req.method === 'PATCH') threshold = Number(JSON.parse(body).low_quota_cny).toFixed(2)
+    return json(res, 200, { low_quota_cny: threshold })
+  }
+  if (path === '/api/admin/provider') {
+    if (req.method === 'PATCH') {
+      const input = JSON.parse(body)
+      providerConfig = { ...providerConfig, base_url: input.base_url, model: input.model, vision_model: input.vision_model }
+    }
+    return json(res, 200, providerConfig)
+  }
+  if (path === '/api/admin/provider/check') return json(res, 200, { reachable: true, model_listed: true })
+  if (path === '/api/history') return json(res, 200, {
+    items: [...assets.values()].filter(a => a.kind === 'result').map(a => ({ ...a, metadata: { prompt: '历史提示', mode: 'inpaint' } })),
+    total: [...assets.values()].filter(a => a.kind === 'result').length,
+  })
+  if (path === '/api/usage') {
+    usageRanges.push([Number(url.searchParams.get('start')), Number(url.searchParams.get('end'))])
+    return json(res, 200, { total: 1, success: 0, unknown_cost: 1, estimated_count: 1,
+      groups: [{ kind: 'estimated', provider: 'mock', unit: 'CNY', currency: '', value: '2.5' }],
+      items: [{ id: 'log', completed_at: 1767225600, mode: 'inpaint', succeeded: false,
+        duration_seconds: null, actual_cost: null, currency: null, actual_cost_cny: null, estimated_cost_cny: '2.5' }] })
+  }
+  if (path === '/api/admin/legacy/preview') return json(res, 200, { fingerprint: 'a'.repeat(64),
+    history: 1, usage: 2, issues: ['缺失图片 example.png'], unknown_fields: ['history:extra'] })
+  if (path === '/api/assets' && req.method === 'POST') {
+    const asset = { id: randomUUID(), kind: url.searchParams.get('kind'), width: body.readUInt32BE(16),
+      height: body.readUInt32BE(20), size_bytes: body.length, created_at: 1 }
+    assets.set(asset.id, asset); assetData.set(asset.id, body)
+    return json(res, 201, { asset })
+  }
+  if (/^\/api\/assets\/[^/]+\/(content|thumbnail)$/.test(path)) {
+    const id = path.split('/')[3]
+    res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(assetData.get(id) ?? png)
+  }
+  if (path === '/api/jobs' && req.method === 'POST') {
+    const key = req.headers['idempotency-key']
+    if (keys.has(key)) return json(res, 202, { job: jobs.get(keys.get(key)) })
+    const input = JSON.parse(body)
+    submittedBodies.push(input)
+    const job = { id: randomUUID(), mode: input.mode, status: 'running', created_at: Date.now() / 1000,
+      started_at: null, finished_at: null, error_code: null, results: [], source_asset_id: input.source_asset_id }
+    submitted++; keys.set(key, job.id); jobs.set(job.id, job)
+    if (uncertain) { uncertain = false; return json(res, 503, { error: { message: '模拟连接异常' } }) }
+    return json(res, 202, { job })
+  }
+  if (path === '/api/jobs') {
+    const list = [...jobs.values()].filter(job => url.searchParams.get('active') !== 'true' || ['queued', 'running'].includes(job.status))
+    return json(res, 200, { jobs: list })
+  }
+  if (path.startsWith('/api/job-requests/')) {
+    const job = jobs.get(keys.get(path.split('/').pop()))
+    return json(res, job ? 200 : 404, job ? { job } : { error: { code: 'not_found' } })
+  }
+  return json(res, 404, { error: { code: 'not_found' } })
+})
+
+await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
+const apiPort = api.address().port
+let vite, browser
+try {
+  vite = await viteServer({
+    configFile: false, root: fileURLToPath(new URL('../', import.meta.url)), plugins: [react()],
+    server: { host: '127.0.0.1', port: 0, strictPort: true, proxy: { '/api': `http://127.0.0.1:${apiPort}` } },
+  })
+  await vite.listen()
+  const port = vite.httpServer.address().port
+  browser = await chromium.launch({ executablePath: browserPath, headless: true })
+  const adminPage = await browser.newPage({ viewport: { width: 390, height: 740 }, hasTouch: true })
+  const adminRequests = []
+  adminPage.on('request', request => adminRequests.push(new URL(request.url()).pathname))
+  await adminPage.goto(`http://127.0.0.1:${port}`)
+  await adminPage.getByLabel('账号').fill('admin')
+  await adminPage.getByLabel('密码').fill('test-only-password')
+  await adminPage.getByRole('button', { name: '登录', exact: true }).click()
+  await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByText('user001', { exact: true }).waitFor()
+  const navigation = adminPage.getByRole('navigation', { name: '管理设置' })
+  await navigation.getByRole('button', { name: '服务配置' }).click()
+  await adminPage.getByLabel('API Key', { exact: true }).waitFor()
+  assert.equal(await adminPage.getByLabel('API Key', { exact: true }).inputValue(), '')
+  await adminPage.getByRole('button', { name: '检查已保存连接' }).click()
+  await adminPage.getByText(/已保存的服务连接成功/).waitFor()
+  await navigation.getByRole('button', { name: '计费设置' }).click()
+  await adminPage.getByLabel('每次成功生图费用（元）').waitFor()
+  assert.equal(Number(await adminPage.getByLabel('每次成功生图费用（元）').inputValue()), .4)
+  await navigation.getByRole('button', { name: '个人偏好' }).click()
+  await adminPage.getByRole('button', { name: '保存个人偏好' }).waitFor()
+  await navigation.getByRole('button', { name: '修改密码' }).click()
+  await adminPage.getByLabel('当前密码').waitFor()
+  await navigation.getByRole('button', { name: '桌面数据导入' }).click()
+  await adminPage.getByRole('button', { name: '检查并预览' }).click()
+  await adminPage.getByText('可导入图片 1 条，日志 2 条。').waitFor()
+  assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await adminPage.reload()
+  await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  assert.equal(await adminPage.locator('.canvas-stage, .generate').count(), 0)
+  assert.equal(adminRequests.includes('/api/jobs'), false)
+  await adminPage.close()
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.goto(`http://127.0.0.1:${port}`)
+  await page.getByLabel('账号').fill('user001')
+  await page.getByLabel('密码').fill('test-only-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('heading', { name: 'AI效果图创作工作台' }).waitFor()
+  await page.getByRole('button', { name: '关闭额度提醒' }).waitFor()
+  await page.getByRole('button', { name: '关闭额度提醒' }).waitFor({ state: 'hidden', timeout: 15000 })
+  await page.reload()
+  await page.getByRole('heading', { name: 'AI效果图创作工作台' }).waitFor()
+  await page.getByRole('button', { name: '关闭额度提醒' }).click()
+  await page.getByRole('button', { name: '剩余额度：¥2.56' }).waitFor()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置' })
+  await settings.getByLabel('低额度提醒阈值（元）').fill('10')
+  await settings.getByRole('button', { name: '保存个人偏好' }).click()
+  await settings.getByText('个人偏好已保存。').waitFor()
+  assert.equal(await settings.getByLabel('API Key').count(), 0)
+  await settings.getByRole('button', { name: '关闭' }).click()
+  assert.equal(await page.getByRole('button', { name: '关闭额度提醒' }).count(), 0)
+  const highRes = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 4096; canvas.height = 4096
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#abcdef'; context.fillRect(0, 0, 4096, 4096)
+    return canvas.toDataURL('image/png').split(',')[1]
+  }), 'base64')
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'source.png', mimeType: 'image/png', buffer: highRes })
+  await page.getByAltText('当前画布图片').waitFor()
+  await page.waitForFunction(() => document.querySelector('.canvas-image')?.naturalWidth === 4096)
+  await page.getByRole('button', { name: '选择生成风格' }).click()
+  await page.getByRole('dialog', { name: '选择生成风格' }).getByRole('button', { name: /测试风格/ }).click()
+  await page.getByRole('button', { name: '测试风格 ×' }).click()
+  await page.getByRole('button', { name: '调整风格', exact: true }).click()
+  await page.getByRole('dialog', { name: '调整风格' }).getByRole('button', { name: /测试风格/ }).click()
+  await page.getByRole('button', { name: '调整风格 · 测试风格 ×' }).click()
+  const stage = page.locator('.canvas-stage')
+  const before = await page.locator('.canvas-image').getAttribute('style')
+  const box = await stage.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(old => document.querySelector('.canvas-image')?.getAttribute('style') !== old, before)
+  const zoomed = await page.locator('.canvas-image').getAttribute('style')
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 45, box.y + box.height / 2 + 20, { steps: 5 })
+    await page.mouse.up()
+    const dragged = await page.locator('.canvas-image').getAttribute('style')
+    assert.notEqual(dragged, zoomed, 'left mouse drag should pan the canvas')
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2 + 35, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  assert.notEqual(await page.locator('.canvas-image').getAttribute('style'), zoomed)
+  await stage.dblclick({ position: { x: 30, y: 30 } })
+  await page.getByRole('button', { name: /适应/ }).waitFor()
+  const fitted = await page.locator('.canvas-image').getAttribute('style')
+  await page.setViewportSize({ width: 1100, height: 700 })
+  await page.waitForFunction(old => document.querySelector('.canvas-image')?.getAttribute('style') !== old, fitted)
+  await page.getByRole('button', { name: '画笔' }).click()
+  const largeRect = await page.locator('.canvas-image').boundingBox()
+  await page.mouse.move(largeRect.x + largeRect.width * .4, largeRect.y + largeRect.height * .4)
+  await page.mouse.down()
+  await page.mouse.move(largeRect.x + largeRect.width * .45, largeRect.y + largeRect.height * .4, { steps: 4 })
+  await page.mouse.up()
+  assert.equal(await page.locator('.mask-layer').evaluate(c => c.width), 4096)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByLabel('操作模式').selectOption('inpaint')
+  await page.locator('input[type=file]').nth(1).setInputFiles({ name: 'mask.png', mimeType: 'image/png', buffer: highRes })
+  await page.getByText('蒙版已上传', { exact: false }).waitFor()
+  await page.locator('textarea').fill('模拟局部修改')
+  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByText('局部修图 · 生成中').waitFor()
+  assert.equal(submitted, 1)
+  await page.reload()
+  await page.getByText('局部修图 · 生成中').waitFor()
+  const job = [...jobs.values()][0]
+  const result = { id: randomUUID(), kind: 'result', width: 800, height: 600, size_bytes: png.length, created_at: 2 }
+  assets.set(result.id, result); job.status = 'succeeded'; job.results = [result]
+  await page.locator('.thumb').waitFor({ timeout: 10000 })
+  await page.locator('.thumb').click()
+  const imagePoint = async (x, y) => {
+    const r = await page.locator('.canvas-image').boundingBox()
+    return [r.x + r.width * x, r.y + r.height * y]
+  }
+  const stroke = async (x1, y1, x2, y2) => {
+    const a = await imagePoint(x1, y1), b = await imagePoint(x2, y2)
+    await page.mouse.move(...a); await page.mouse.down()
+    await page.mouse.move(...b, { steps: 8 }); await page.mouse.up()
+  }
+  const alphaAt = async (x, y) => page.locator('.mask-layer').evaluate((c, [px, py]) =>
+    c.getContext('2d').getImageData(Math.floor(c.width * px), Math.floor(c.height * py), 1, 1).data[3], [x, y])
+  await page.getByRole('button', { name: '画笔' }).click()
+  const preZoom = await page.locator('.canvas-image').getAttribute('style')
+  const zoomPoint = await imagePoint(.35, .35)
+  await page.mouse.move(...zoomPoint); await page.mouse.wheel(0, -120)
+  await page.waitForFunction(old => document.querySelector('.canvas-image')?.getAttribute('style') !== old, preZoom)
+  await stroke(.25, .35, .4, .35)
+  assert.ok(await alphaAt(.32, .35))
+  await page.getByRole('button', { name: /适应/ }).click()
+  await page.keyboard.press('Control+z')
+  assert.equal(await alphaAt(.32, .35), 0)
+  await page.keyboard.press('Control+Shift+z')
+  assert.ok(await alphaAt(.32, .35))
+  await page.getByRole('button', { name: '橡皮擦' }).click()
+  await stroke(.31, .35, .34, .35)
+  assert.equal(await alphaAt(.32, .35), 0)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.ok(await alphaAt(.32, .35))
+  await page.locator('textarea[aria-label="提示词"]').fill('模拟修图')
+  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await new Promise(resolve => setTimeout(resolve, 300))
+  ;[...jobs.values()].at(-1).status = 'succeeded'
+  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  assert.equal(submittedBodies.at(-1).mode, 'inpaint')
+  assert.equal(assets.get(submittedBodies.at(-1).mask_asset_id).kind, 'mask')
+  await page.getByRole('button', { name: '空间标注' }).click()
+  await stroke(.55, .32, .70, .48)
+  await page.getByLabel('标注名称').fill('沙发')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await stroke(.625, .40, .60, .44)
+  await stroke(.675, .52, .70, .50)
+  await page.getByLabel('标注形状').selectOption('ellipse')
+  await stroke(.55, .55, .70, .70)
+  await page.getByLabel('标注名称').fill('灯')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByLabel('标注形状').selectOption('polygon')
+  for (const [x, y] of [[.25, .55], [.4, .55], [.35, .72]]) {
+    await page.mouse.click(...await imagePoint(x, y))
+  }
+  await page.mouse.click(...await imagePoint(.35, .72), { button: 'right' })
+  await page.getByLabel('标注名称').fill('地毯')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await stroke(.34, .61, .37, .64)
+  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await new Promise(resolve => setTimeout(resolve, 300))
+  ;[...jobs.values()].at(-1).status = 'succeeded'
+  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  const annotations = submittedBodies.at(-1).annotations
+  assert.deepEqual(annotations.map(a => a.shape), ['rect', 'ellipse', 'polygon'])
+  assert.deepEqual(annotations.map(a => a.name), ['沙发', '灯', '地毯'])
+  assert.ok(Math.abs(annotations[0].xmin - .525) < .015)
+  assert.ok(Math.abs(annotations[0].xmax - .70) < .015)
+  assert.ok(annotations[2].points[0][0] > .25)
+  await page.getByRole('button', { name: '智能分析' }).click()
+  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  const analysisJob = [...jobs.values()].at(-1)
+  assert.equal(analysisJob.mode, 'analyze')
+  analysisJob.status = 'succeeded'
+  analysisJob.analysis = [{ name: '窗户', description: '', xmin: .1, ymin: .1, xmax: .2, ymax: .2 }]
+  await page.getByLabel('窗户').check({ timeout: 10000 })
+  await page.getByRole('button', { name: '加入蒙版' }).click()
+  assert.ok(await alphaAt(.15, .15))
+  await page.locator('.account-menu summary').click()
+  await page.getByRole('button', { name: '修改密码' }).click()
+  await page.getByRole('heading', { name: '修改密码' }).waitFor()
+  await page.getByRole('button', { name: '返回工作台' }).click()
+  await page.locator('.thumb').waitFor()
+  assert.ok(await alphaAt(.15, .15))
+  await page.getByRole('button', { name: '历史记录', exact: true }).click()
+  const historyDialog = page.getByRole('dialog', { name: '历史记录' })
+  await historyDialog.getByLabel('缩略图').selectOption('large')
+  await historyDialog.locator('.records-grid.large button').first().click()
+  await historyDialog.getByAltText('历史图片预览').waitFor()
+  await historyDialog.getByRole('button', { name: '关闭' }).click()
+  await page.getByRole('button', { name: '使用日志', exact: true }).click()
+  const usageDialog = page.getByRole('dialog', { name: '使用日志' })
+  await usageDialog.getByLabel('日期').fill('2025-12-31')
+  const monthRange = await page.evaluate(() => [new Date(2025, 11, 1).getTime() / 1000, new Date(2026, 0, 1).getTime() / 1000])
+  const monthResponse = page.waitForResponse(r => r.url().includes(`/api/usage?start=${monthRange[0]}&end=${monthRange[1]}`))
+  await usageDialog.getByLabel('查询周期').selectOption('month')
+  await monthResponse
+  await usageDialog.getByRole('cell', { name: /实际费用未知/ }).waitFor()
+  assert.deepEqual(usageRanges.at(-1), monthRange)
+  const weekRange = await page.evaluate(() => [new Date(2025, 11, 29).getTime() / 1000, new Date(2026, 0, 5).getTime() / 1000])
+  const weekResponse = page.waitForResponse(r => r.url().includes(`/api/usage?start=${weekRange[0]}&end=${weekRange[1]}`))
+  await usageDialog.getByLabel('查询周期').selectOption('week')
+  await weekResponse
+  assert.deepEqual(usageRanges.at(-1), weekRange)
+  await usageDialog.getByRole('button', { name: '关闭' }).click()
+  await page.setViewportSize({ width: 390, height: 740 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '新建画布' }).click()
+  await page.locator('textarea').fill('模拟提交异常')
+  uncertain = true
+  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByText('上次提交结果未确认。').waitFor()
+  await page.reload()
+  await page.getByText('文生图 · 生成中').waitFor()
+  assert.equal(submitted, 5)
+  console.log('Workspace browser test passed: upload, zoom, pan, fit, mask, undo/redo, annotations, analysis, generation, reload, account navigation, mobile layout, uncertain submission recovery.')
+} finally {
+  await browser?.close()
+  await vite?.close()
+  await new Promise(resolve => api.close(resolve))
+}

@@ -71,6 +71,9 @@ def build_generation_messages(
     bboxes: List[BBoxItem],
     mask_strategy: MaskSendStrategy = MaskSendStrategy.DUAL_GUIDED,
     annotations: Optional[List[SpatialAnnotation]] = None,
+    annotation_guide_image: Optional[QImage] = None,
+    annotation_reference_image: Optional[QImage] = None,
+    annotation_references: Optional[dict[int, QImage]] = None,
 ) -> List[dict]:
     """
     根据当前工作模式、画布底图、画笔涂抹层和智能点选部位，构造精准的 OpenAI 兼容多模态消息体。
@@ -211,9 +214,10 @@ def build_generation_messages(
 
     # 空间标注：原图与编号框引导图成对发送，所有标注仅存在于引导副本。
     if annotations:
-        guide_qimg = compose_spatial_annotation_guide(base_image, annotations)
+        guide_qimg = annotation_guide_image if annotation_guide_image is not None else compose_spatial_annotation_guide(base_image, annotations)
         guide_url = qimage_to_data_url(guide_qimg, max_edge=MAX_API_IMAGE_EDGE)
-        reference_qimg = QImage(params.annotation_reference_path) if params.annotation_reference_path else QImage()
+        reference_qimg = (annotation_reference_image if annotation_reference_image is not None
+                          else QImage(params.annotation_reference_path) if params.annotation_reference_path else QImage())
         reference_url = (
             qimage_to_data_url(reference_qimg, max_edge=800, fmt="JPEG", quality=82)
             if not reference_qimg.isNull() else ""
@@ -243,6 +247,10 @@ def build_generation_messages(
         ]
         if reference_url:
             annotation_content.append({"type": "image_url", "image_url": {"url": reference_url}})
+        for index, image in (annotation_references or {}).items():
+            annotation_content.append({"type": "text", "text": f"以下参考图仅用于标注 {index} 的物品款式、材质和颜色。"})
+            annotation_content.append({"type": "image_url", "image_url": {
+                "url": qimage_to_data_url(image, max_edge=800, fmt="JPEG", quality=82)}})
         return [{"role": "user", "content": annotation_content}]
 
     # 场景 4：局部重绘（有画笔涂抹或点选部位，或处于 INPAINT 模式且存在目标）

@@ -1,0 +1,207 @@
+"""Persistent, idempotent generation queue. Running jobs are never requeued."""
+
+import hashlib
+import json
+import re
+import secrets
+import time
+from typing import Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from webapp.backend.assets import AssetStore
+from webapp.backend.database import Database
+from webapp.backend.errors import ServiceError
+from webapp.backend.generation_settings import GenerationSettings
+from webapp.backend import credits
+from app.core.usage_log import provider_origin
+
+
+class AnnotationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    xmin: float = Field(ge=0, le=1)
+    ymin: float = Field(ge=0, le=1)
+    xmax: float = Field(ge=0, le=1)
+    ymax: float = Field(ge=0, le=1)
+    name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=1000)
+    reference_asset_id: UUID | None = None
+    shape: Literal["rect", "ellipse", "polygon"] = "rect"
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_geometry(self):
+        if self.xmin >= self.xmax or self.ymin >= self.ymax:
+            raise ValueError("invalid bounds")
+        if self.shape == "polygon":
+            if len(self.points) < 3 or any(not (0 <= x <= 1 and 0 <= y <= 1) for x, y in self.points):
+                raise ValueError("invalid polygon")
+            xs, ys = zip(*self.points)
+            if (abs(min(xs) - self.xmin) > 0.0001 or abs(max(xs) - self.xmax) > 0.0001 or
+                    abs(min(ys) - self.ymin) > 0.0001 or abs(max(ys) - self.ymax) > 0.0001):
+                raise ValueError("polygon bounds mismatch")
+        elif self.points:
+            raise ValueError("unexpected points")
+        return self
+
+
+class GenerationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["text_to_image", "image_to_image", "inpaint", "upscale", "analyze"]
+    prompt: str = Field(default="", max_length=8000)
+    prompt_style_name: str = Field(default="", max_length=80)
+    prompt_style_prompt: str = Field(default="", max_length=8000)
+    style_name: str = Field(default="", max_length=80)
+    style_prompt: str = Field(default="", max_length=8000)
+    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "原图比例"] = "1:1"
+    resolution: Literal["1K", "2K", "4K"] = "1K"
+    source_asset_id: UUID | None = None
+    mask_asset_id: UUID | None = None
+    reference_asset_id: UUID | None = None
+    annotations: list[AnnotationBody] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        if self.style_prompt and self.mode != "image_to_image":
+            raise ValueError("style transform requires image editing")
+        if self.mode not in ("upscale", "analyze") and not self.prompt.strip() and not self.annotations and not self.prompt_style_prompt and not self.style_prompt:
+            raise ValueError("prompt required")
+        if self.mode == "text_to_image" and (self.source_asset_id or self.mask_asset_id):
+            raise ValueError("text generation cannot use assets")
+        if self.mode != "text_to_image" and not self.source_asset_id:
+            raise ValueError("source required")
+        if self.mode == "inpaint" and not self.mask_asset_id:
+            raise ValueError("mask required")
+        if self.mode != "inpaint" and self.mask_asset_id:
+            raise ValueError("mask not allowed")
+        if self.annotations and self.mode != "image_to_image":
+            raise ValueError("annotations require image editing")
+        if self.reference_asset_id and not self.annotations:
+            raise ValueError("reference requires annotations")
+        if self.mode == "upscale" and self.resolution not in ("2K", "4K"):
+            raise ValueError("upscale requires 2K or 4K")
+        return self
+
+
+class JobStore:
+    def __init__(self, db: Database, assets: AssetStore, settings: GenerationSettings):
+        self.db, self.assets, self.settings = db, assets, settings
+
+    def submit(self, owner: str, key: str, body: GenerationBody) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{16,128}", key or ""):
+            raise ServiceError(400, "idempotency_required", "请提供 16 至 128 位 Idempotency-Key")
+        source = self.assets.get(owner, str(body.source_asset_id)) if body.source_asset_id else None
+        reference = self.assets.get(owner, str(body.reference_asset_id)) if body.reference_asset_id else None
+        if reference and reference["kind"] == "mask":
+            raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
+        for annotation in body.annotations:
+            if annotation.reference_asset_id:
+                ref = self.assets.get(owner, str(annotation.reference_asset_id))
+                if ref["kind"] == "mask":
+                    raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
+        mask = self.assets.get(owner, str(body.mask_asset_id)) if body.mask_asset_id else None
+        if source and source["kind"] == "mask":
+            raise ServiceError(400, "invalid_source", "原图不能使用蒙版资产")
+        if mask and (mask["kind"] != "mask" or not source or
+                     (mask["width"], mask["height"]) != (source["width"], source["height"])):
+            raise ServiceError(400, "invalid_mask", "蒙版须与原图尺寸一致")
+        encoded = json.dumps(body.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
+        with self.db.transaction() as conn:
+            existing = conn.execute("SELECT id, fingerprint FROM generation_jobs WHERE owner_id=? AND idempotency_key=?",
+                                    (owner, key)).fetchone()
+            if existing:
+                if existing["fingerprint"] != fingerprint:
+                    raise ServiceError(409, "idempotency_conflict", "相同请求标识对应了不同参数")
+                job_id = existing["id"]
+            else:
+                user_count = conn.execute("""SELECT COUNT(*) FROM generation_jobs
+                    WHERE owner_id=? AND status IN ('queued','running')""", (owner,)).fetchone()[0]
+                total = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status IN ('queued','running')").fetchone()[0]
+                if user_count >= self.settings.max_user_queue or total >= self.settings.max_global_queue:
+                    raise ServiceError(429, "queue_full", "任务队列已满，请稍后提交")
+                job_id = str(uuid4())
+                conn.execute("""INSERT INTO generation_jobs
+                    (id, owner_id, idempotency_key, fingerprint, request_json, status, created_at, provider_origin)
+                    VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)""", (job_id, owner, key, fingerprint, encoded,
+                    int(time.time()), provider_origin(self.settings.base_url)))
+                if body.mode != "analyze":
+                    credits.reserve(conn, owner, job_id)
+                if body.source_asset_id and body.mode == "image_to_image":
+                    conn.execute("""INSERT INTO asset_annotations VALUES (?,?,?)
+                        ON CONFLICT(asset_id) DO UPDATE SET annotations_json=excluded.annotations_json""",
+                        (str(body.source_asset_id), owner, json.dumps(
+                            [a.model_dump(mode="json") for a in body.annotations], ensure_ascii=False)))
+        return self.get(owner, job_id)
+
+    def get(self, owner: str, job_id: str) -> dict:
+        with self.db.connection() as conn:
+            row = conn.execute("""SELECT id, status, created_at, started_at, finished_at, error_code,
+                usage_json, analysis_json, request_json, deadline FROM generation_jobs WHERE id=? AND owner_id=?""", (job_id, owner)).fetchone()
+            if not row:
+                raise ServiceError(404, "job_not_found", "任务不存在")
+            results = [dict(r) for r in conn.execute("""SELECT id, kind, width, height, size_bytes, created_at
+                FROM assets WHERE job_id=? AND owner_id=? ORDER BY created_at, id""", (job_id, owner))]
+        if row["status"] == "running" and row["deadline"] is not None and row["deadline"] <= int(time.time()):
+            self.expire()
+            return self.get(owner, job_id)
+        request = json.loads(row["request_json"])
+        return {"id": row["id"], "mode": request["mode"], "source_asset_id": request.get("source_asset_id"), "status": row["status"],
+                "annotations": request.get("annotations", []), "reference_asset_id": request.get("reference_asset_id"),
+                "prompt": request.get("prompt", ""),
+                "created_at": row["created_at"], "started_at": row["started_at"], "finished_at": row["finished_at"],
+                "error_code": row["error_code"], "usage": json.loads(row["usage_json"]) if row["usage_json"] else None,
+                "results": results, "analysis": json.loads(row["analysis_json"]) if row["analysis_json"] else None}
+
+    def expire(self) -> None:
+        with self.db.transaction() as conn:
+            now = int(time.time())
+            conn.execute("""UPDATE generation_jobs SET status='timed_out', finished_at=?, error_code='job_timeout'
+                WHERE status='running' AND deadline<=?""", (now, now))
+
+    def claim(self) -> dict | None:
+        now = int(time.time())
+        with self.db.transaction() as conn:
+            conn.execute("""UPDATE generation_jobs SET status='timed_out', finished_at=?, error_code='job_timeout'
+                WHERE status='running' AND deadline<=?""", (now, now))
+            count = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status='running'").fetchone()[0]
+            if count >= self.settings.global_concurrency:
+                return None
+            row = conn.execute("""SELECT q.* FROM generation_jobs q WHERE q.status='queued'
+                AND (SELECT COUNT(*) FROM generation_jobs r WHERE r.status='running' AND r.owner_id=q.owner_id) < ?
+                ORDER BY q.created_at, q.rowid LIMIT 1""", (self.settings.user_concurrency,)).fetchone()
+            if not row:
+                return None
+            token = secrets.token_hex(32)
+            conn.execute("""UPDATE generation_jobs SET status='running', started_at=?, deadline=?, run_token=?
+                WHERE id=? AND status='queued'""", (now, now + self.settings.timeout_seconds, token, row["id"]))
+            return {"id": row["id"], "owner_id": row["owner_id"], "request_json": row["request_json"], "run_token": token}
+
+    def dispatch_once(self, job: dict) -> bool:
+        with self.db.transaction() as conn:
+            changed = conn.execute("""UPDATE generation_jobs SET dispatched_at=?, provider_origin=? WHERE id=? AND run_token=?
+                AND status='running' AND dispatched_at IS NULL AND deadline>?
+                AND EXISTS (SELECT 1 FROM users WHERE users.id=generation_jobs.owner_id AND enabled=1)""",
+                (int(time.time()), provider_origin(self.settings.base_url), job["id"], job["run_token"], int(time.time())))
+            return changed.rowcount == 1
+
+    def reject_undispatched(self, job: dict) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("""UPDATE generation_jobs SET status='failed', error_code='dispatch_rejected', finished_at=?
+                WHERE id=? AND run_token=? AND status='running' AND dispatched_at IS NULL""",
+                (int(time.time()), job["id"], job["run_token"]))
+
+    def finish_analysis(self, job: dict, regions: list[dict], usage: dict) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("""UPDATE generation_jobs SET status='succeeded', finished_at=?, analysis_json=?, usage_json=?
+                WHERE id=? AND run_token=? AND status='running' AND deadline>?""",
+                (int(time.time()), json.dumps(regions, ensure_ascii=False), json.dumps(usage),
+                 job["id"], job["run_token"], int(time.time())))
+
+    def fail(self, job: dict, code: str, usage: dict | None = None, timed_out: bool = False) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("""UPDATE generation_jobs SET status=?, error_code=?, finished_at=?, usage_json=?
+                WHERE id=? AND run_token=? AND status='running'""",
+                ("timed_out" if timed_out else "failed", code, int(time.time()),
+                 json.dumps(usage) if usage else None, job["id"], job["run_token"]))
