@@ -124,6 +124,21 @@
 .workbench .tool svg { width: 20px; height: 20px; }
 .workbench .tool:hover:not(:disabled), .workbench .tool.selected { background: #292619; color: var(--accent); border-color: #6d5928; }
 .tool-divider { height: 1px; margin: 2px; background: var(--line); }
+.tool-hint {
+  position: fixed; z-index: 6; transform: translateY(-50%); pointer-events: none;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: #14171ff2; color: #dce4ed; font-size: 14px; line-height: 20px; white-space: nowrap;
+  box-shadow: 0 4px 12px #0004;
+}
+.hint-icon {
+  position: relative; border: 1px solid currentColor; border-radius: 5px;
+  width: 20px; line-height: 18px; font-size: 13px; font-weight: 600;
+}
+.hint-icon.off { opacity: .7; }
+.hint-icon.off::after {
+  content: ''; position: absolute; top: 8px; left: -4px; width: 26px; height: 2px;
+  background: currentColor; transform: rotate(-45deg); box-shadow: 0 1px #14171f;
+}
 .console {
   grid-area: 2 / 1;
   width: min(840px, calc(100% - var(--canvas-left) - var(--canvas-right)));

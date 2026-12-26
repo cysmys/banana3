@@ -132,6 +132,29 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const mounted = useRef(true)
   const csrf = session.csrf_token
   const userId = session.user.id
+  const hintKey = `workbench.toolHints.${userId}`
+  const [hintsEnabled, setHintsEnabled] = useState(() => {
+    try { return localStorage.getItem(hintKey) !== 'off' } catch { return true }
+  })
+  const [hint, setHint] = useState<{ label: string; left: number; top: number } | null>(null)
+  function toggleHints() {
+    setHintsEnabled(!hintsEnabled)
+    try { localStorage.setItem(hintKey, hintsEnabled ? 'off' : 'on') } catch { /* 本次使用仍生效 */ }
+  }
+  function showHint(button: HTMLButtonElement, label: string) {
+    if (!hintsEnabled) return
+    const rect = button.getBoundingClientRect()
+    setHint({ label, left: button.parentElement!.getBoundingClientRect().right + 8, top: rect.top + rect.height / 2 })
+  }
+  useEffect(() => {
+    const hide = () => setHint(null)
+    window.addEventListener('resize', hide)
+    window.addEventListener('scroll', hide, true)
+    return () => {
+      window.removeEventListener('resize', hide)
+      window.removeEventListener('scroll', hide, true)
+    }
+  }, [])
   const refreshQuota = useCallback(async (force = false) => {
     try {
       const [q, pref] = await Promise.all([
@@ -467,9 +490,15 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
   const analysis = analysisJob?.analysis ?? []
   useEffect(() => { setRegionSelection([]) }, [analysisJob?.id])
-  const tool = (name: string, label: string, action?: () => void, selected = false) =>
-    <button key={name} type="button" className={selected ? 'tool selected' : 'tool'} disabled={!action}
-      title={action ? label : `${label} · 后续阶段支持`} aria-label={label} onClick={action}><Icon name={name} /></button>
+  const tool = (name: string, label: string, action: () => void, selected = false) =>
+    <button key={name} type="button" className={selected ? 'tool selected' : 'tool'} aria-label={label}
+      onPointerEnter={e => { if (e.pointerType !== 'touch') showHint(e.currentTarget, label) }}
+      onPointerLeave={() => setHint(null)}
+      onFocus={e => { if (e.currentTarget.matches(':focus-visible')) showHint(e.currentTarget, label) }}
+      onBlur={() => setHint(null)} onKeyDown={e => { if (e.key === 'Escape') setHint(null) }}
+      onClick={() => { setHint(null); action() }}>
+      {name === 'hints' ? <span aria-hidden="true" className={hintsEnabled ? 'hint-icon' : 'hint-icon off'}>文</span> : <Icon name={name} />}
+    </button>
   return <div className="workbench">
     <header className="workbar">
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
@@ -524,7 +553,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           }, stylePicker === 'preset')}
           {tool('camera', '改变视角', openCameraView, cameraOpen)}
           {tool('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
+          <span className="tool-divider" />
+          {tool('hints', hintsEnabled ? '关闭中文提示' : '开启中文提示', toggleHints)}
         </aside>
+        {hint && <span className="tool-hint" role="tooltip" style={{ left: hint.left, top: hint.top }}>{hint.label}</span>}
         {(toolMode === 'brush' || toolMode === 'eraser' || toolMode === 'annotate') && <div className="tool-options">
           {toolMode === 'annotate' ? <>
             <label>标注形状 <select value={shape} onChange={e => setShape(e.target.value as Shape)}>
