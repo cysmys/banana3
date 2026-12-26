@@ -1,0 +1,10 @@
+[Unit]
+Description=Banana3 backup maintain
+
+[Timer]
+OnCalendar=Sun *-*-* 03:42:00 Asia/Shanghai
+Persistent=true
+Unit=banana3-backup@maintain.service
+
+[Install]
+WantedBy=timers.target

@@ -59,6 +59,8 @@ NB_WEB_R2_SECRET_ACCESS_KEY=YOUR_BUCKET_SECRET_ACCESS_KEY
 
 ## 备份与恢复
 
+生产定时备份、R2 加密仓库、恢复演练和故障处理见 [第一阶段备份手册](BACKUP.md)。后续换桶、换服务器及扩容安排见 [迁移计划](MIGRATION_ROADMAP.md)。
+
 备份命令使用 SQLite 在线备份并校验已登记图片。目标目录必须不存在，且应位于数据目录之外。备份包含账号哈希、会话及加密配置，应按敏感数据保管，另行备份 Fernet 密钥。示例路径请换成具有足够空间的授权位置。
 
 ```powershell

@@ -1,0 +1,28 @@
+[Unit]
+Description=Banana3 encrypted backup (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/banana3
+EnvironmentFile=/home/ubuntu/.config/banana3/service.env
+EnvironmentFile=/home/ubuntu/.config/banana3/r2.env
+Environment=PYTHONPATH=/home/ubuntu/banana3
+Environment=NB_BACKUP_ROOT=/home/ubuntu/banana3-backups/automatic-v1
+Environment=NB_RESTIC_BIN=/home/ubuntu/.local/share/banana3-backup/restic
+Environment=NB_BACKUP_PASSWORD_FILE=/home/ubuntu/.config/banana3/backup-v1.password
+ExecStart=/home/ubuntu/banana3/.venv-web/bin/python -B /home/ubuntu/.local/share/banana3-backup/managed_backup.py %i
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/banana3-backups/automatic-v1
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
