@@ -12,13 +12,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
+from webapp.backend.room import room_camera
 from webapp.backend.errors import ServiceError
 from webapp.backend.generation_settings import GenerationSettings
 from webapp.backend import credits
 from app.core.usage_log import provider_origin
 
 
-class AnnotationBody(BaseModel):
+class PlaneAnnotation(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     xmin: float = Field(ge=0, le=1)
     ymin: float = Field(ge=0, le=1)
@@ -44,6 +45,47 @@ class AnnotationBody(BaseModel):
         elif self.points:
             raise ValueError("unexpected points")
         return self
+
+
+FaceName = Literal["正面", "背面", "左侧面", "右侧面", "顶面", "底面"]
+
+
+class FaceDesign(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=1000)
+    reference_asset_id: UUID | None = None
+
+
+class BoxAnnotation(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    shape: Literal["box"]
+    name: str = Field(max_length=80)
+    description: str = Field(default="", max_length=1000)
+    points: list = Field(default_factory=list, max_length=0)
+    xmin: float = Field(ge=0, le=1)
+    ymin: float = Field(ge=0, le=1)
+    xmax: float = Field(ge=0, le=1)
+    ymax: float = Field(ge=0, le=1)
+    depth: float = Field(ge=.01, le=1)
+    yaw: float = Field(ge=-180, le=180)
+    horizon: float = Field(ge=0, le=1)
+    faces: dict[FaceName, FaceDesign]
+    room: list[tuple[float, float]] | None = Field(default=None, min_length=6, max_length=6)
+    distance: float | None = Field(default=None, ge=0, le=1.6)
+
+    @model_validator(mode="after")
+    def validate_box(self):
+        if self.xmin >= self.xmax or self.ymin >= self.ymax:
+            raise ValueError("invalid box bounds")
+        if (self.room is None) != (self.distance is None):
+            raise ValueError("incomplete calibration")
+        if self.room:
+            room_camera(self.room)
+        return self
+
+
+AnnotationBody = PlaneAnnotation | BoxAnnotation
 
 
 class CameraView(BaseModel):
@@ -102,11 +144,13 @@ class JobStore:
         self.db, self.assets, self.settings = db, assets, settings
 
     def check_annotation_references(self, owner: str, annotations: list[AnnotationBody]) -> None:
-        for annotation in annotations:
-            if annotation.reference_asset_id:
-                ref = self.assets.get(owner, str(annotation.reference_asset_id))
-                if ref["kind"] == "mask":
-                    raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
+        for item in annotations:
+            designs = item.faces.values() if isinstance(item, BoxAnnotation) else [item]
+            for design in designs:
+                if design.reference_asset_id:
+                    ref = self.assets.get(owner, str(design.reference_asset_id))
+                    if ref["kind"] == "mask":
+                        raise ServiceError(400, "invalid_reference", "参考图不能使用蒙版")
 
     @staticmethod
     def record_annotations(conn, owner: str, asset_id: str, annotations: list[AnnotationBody]) -> None:

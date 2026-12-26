@@ -336,6 +336,76 @@ def test_camera_view_uses_admin_template_and_preserves_annotations(generation_ap
             "将拍摄机位围绕房间向右平移旋转50度，拍摄主体为左侧餐柜，生成参考图中同一个房间透视效果图。")
 
 
+def test_calibrated_room_projection():
+    from webapp.backend.room import room_camera
+    room = [(.22,.2), (.78,.2), (.78,.76), (.22,.76), (.05,.92), (.95,.92)]
+    camera = room_camera(room)
+    assert camera(0, 0, 0) == pytest.approx(room[0])
+    assert camera(1, 1, 0) == pytest.approx(room[2])
+    assert camera(.5, 1, .6)[1] > camera(.5, 1, 0)[1]
+    assert camera(.5, 0, .6)[1] < camera(.5, 0, 0)[1]
+    with pytest.raises(ValueError):
+        room_camera(room[:4] + [(.5, .5), (.8, .8)])
+
+
+def test_box_preview_matches_dispatch_and_checks_ownership(generation_app, bootstrap_password):
+    with TestClient(generation_app) as client, TestClient(generation_app) as other:
+        headers = sign_in(client, "admin", bootstrap_password)
+        user = client.post("/api/admin/users/auto", headers=headers).json()["user"]
+        other_headers = sign_in(other, user["username"], "123123")
+        endpoint = "/api/admin/layout-prompt"
+        assert other.get(endpoint).status_code == 403
+        assert other.patch(endpoint, headers=other_headers, json={"template": "x"}).status_code == 403
+        assert client.patch(endpoint, headers=headers, json={"template": "保留门洞和柜体结构"}).status_code == 200
+        assert client.get(endpoint).json()["template"] == "保留门洞和柜体结构"
+        source = upload(client, headers, png((640, 480))).json()["asset"]["id"]
+        ref = upload(client, headers, png((900, 450), "red")).json()["asset"]["id"]
+        second = upload(client, headers, png(color="blue")).json()["asset"]["id"]
+        foreign = upload(other, other_headers).json()["asset"]["id"]
+        box = dict(shape="box", name="衣柜", xmin=.4, xmax=.7, ymin=.1, ymax=1,
+                   room=[[.22,.2],[.78,.2],[.78,.76],[.22,.76],[.05,.92],[.95,.92]], distance=.3,
+                   depth=.3, yaw=-35, horizon=.5, faces={
+                       "正面": {"description": "白色柜门", "reference_asset_id": ref},
+                       "右侧面": {"description": "木饰面", "reference_asset_id": second},
+                       "背面": {"description": "背板"}})
+        plain = dict(shape="rect", name="背景墙", xmin=.1, xmax=.3, ymin=.1, ymax=.8)
+        body = dict(mode="image_to_image", source_asset_id=source, annotations=[box, plain],
+                    persist_annotations=False, prompt="现代卧室")
+        preview_url = "/api/layout-preview"
+        invalid = dict(box, faces={"底面": {"reference_asset_id": foreign}})
+        assert client.post(preview_url, headers=headers, json=dict(body, annotations=[invalid])).status_code == 404
+        assert submit(client, headers, dict(body, annotations=[invalid])).status_code == 404
+        assert other.post(preview_url, headers=other_headers, json=body).status_code == 404
+        path = f"/api/assets/{source}/annotations"
+        assert client.patch(path, headers=headers, json={"annotations": body["annotations"]}).status_code == 200
+        saved = client.get(path).json()
+        assert saved["annotations"][0]["faces"]["右侧面"]["reference_asset_id"] == second
+        preview = client.post(preview_url, headers=headers, json=body).raise_for_status().json()
+        assert len(preview["images"]) == 4
+        assert "背景墙" in str(preview["labels"]) and "背面（不可见）" in str(preview["labels"])
+        urls = [image["url"] for image in preview["images"]]
+        assert urls[0] != urls[1]
+        with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as image:
+            assert image.getpixel((330, 240))[0] < 250
+        assert urls[2].startswith("data:image/jpeg")
+        jobs = generation_app.state.jobs
+        assert jobs.claim() is None
+        assert submit(client, headers, body).status_code == 202
+
+        class Capture(FakeProvider):
+            def generate(self, messages):
+                self.content = messages[0]["content"]
+                return super().generate(messages)
+
+        fake = Capture()
+        run_claimed(jobs.claim(), jobs, generation_app.state.assets, fake)
+        assert fake.calls == 1
+        assert [item["image_url"]["url"] for item in fake.content if item["type"] == "image_url"] == urls
+        assert "保留门洞和柜体结构" in fake.content[0]["text"]
+        assert "白色柜门" in fake.content[0]["text"] and "木饰面" in fake.content[0]["text"]
+        assert client.get(path).json() == saved
+
+
 def test_vision_response_uses_configured_model(monkeypatch):
     requests = []
     def respond(request):

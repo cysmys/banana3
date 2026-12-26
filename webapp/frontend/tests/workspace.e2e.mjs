@@ -24,6 +24,8 @@ const submittedBodies = []
 const usageRanges = []
 let threshold = '20.00'
 let cameraTemplate = '向{direction}调整{angle}度。'
+let layoutTemplate = '测试布局'
+let previewBody
 let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
@@ -61,6 +63,17 @@ const api = httpServer(async (req, res) => {
     return json(res, req.method === 'POST' ? 201 : 200, { style })
   }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === '/api/admin/layout-prompt') {
+    if (req.method === 'PATCH') layoutTemplate = JSON.parse(body).template
+    return json(res, 200, { template: layoutTemplate })
+  }
+  if (path === '/api/layout-preview') {
+    previewBody = JSON.parse(body)
+    const images = ['布局底图', '空间标注图', '参考图'].map(title => ({
+      title, url: 'data:image/png;base64,' + png.toString('base64')
+    }))
+    return json(res, 200, { images, labels: ['1. 衣柜 正面'] })
+  }
   if (path === '/api/admin/camera-prompt') {
     if (role !== 'admin') return json(res, 403, {})
     if (req.method === 'PATCH') cameraTemplate = JSON.parse(body).template
@@ -173,6 +186,11 @@ try {
   await adminPage.getByLabel('密码').fill('test-only-password')
   await adminPage.getByRole('button', { name: '登录', exact: true }).click()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByRole('button', { name: '立体布局提示词' }).click()
+  await adminPage.getByRole('textbox', { name: '立体布局提示词' }).fill('保留柜体')
+  await adminPage.getByRole('button', { name: '保存立体布局提示词' }).click()
+  await adminPage.getByText('立体布局提示词已保存。').waitFor()
+  assert.equal(layoutTemplate, '保留柜体')
   await adminPage.getByRole('button', { name: '视角提示词' }).click()
   const cameraPromptField = adminPage.getByRole('textbox', { name: '视角提示词' })
   await cameraPromptField.fill('测试：机位向{direction}旋转{angle}度。')
@@ -538,6 +556,79 @@ try {
   assert.equal(await sourceThumb.count(), 1)
   await sourceThumb.click()
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
+  await page.getByRole('button', { name: '立方体摆放' }).click()
+  const calibration = page.getByRole('dialog', { name: '房间透视校准' })
+  await calibration.getByRole('button', { name: '取消' }).click()
+  await page.mouse.click(...await imagePoint(.43, .55))
+  await calibration.waitFor()
+  assert.equal(await page.locator('[data-face]').count(), 0)
+  const guide = await calibration.locator('[data-corner="4"]').boundingBox()
+  await page.mouse.move(guide.x + guide.width/2, guide.y + guide.height/2)
+  await page.mouse.down()
+  await page.mouse.move(guide.x + 4*guide.width, guide.y - 7*guide.height)
+  await page.mouse.up()
+  assert.equal(await calibration.getByText('确认透视校准').isDisabled(), true)
+  await calibration.getByText('重置校准点').click()
+  await calibration.getByText('确认透视校准').click()
+  await page.mouse.click(...await imagePoint(.43, .55))
+  assert.equal(await page.locator('[data-face]').count(), 0)
+  await page.mouse.click(...await imagePoint(.43, .83))
+  const panel = page.getByRole('region', { name: '立方体属性' })
+  await panel.waitFor()
+  await page.evaluate(() => {
+    window.stageHeights = []
+    window.observer = new ResizeObserver(entries => window.stageHeights.push(entries[0].contentRect.height))
+    window.observer.observe(document.querySelector('.canvas-stage'))
+  })
+  const beforeDrag = await page.locator('[data-face="正面"]').boundingBox()
+  await stroke(.43, .55, .46, .62)
+  const afterDrag = await page.locator('[data-face="正面"]').boundingBox()
+  assert.ok(afterDrag.height > beforeDrag.height, 'closer boxes must appear larger')
+  for (const face of ['底面','左侧面','背面','正面','右侧面','顶面','正面']) {
+    await panel.getByRole('button', { name: face }).click()
+    assert.equal(await panel.getByLabel('面名称').count(), 1)
+    assert.equal(await panel.getByLabel('面提示词').count(), 1)
+  }
+  assert.equal(await page.evaluate(() => {
+    window.observer.disconnect()
+    return new Set(window.stageHeights).size
+  }), 1)
+  await panel.getByLabel('立方体名称').fill('衣柜')
+  await panel.getByLabel('面提示词').fill('奶白柜门')
+  await panel.getByLabel('面提示词').blur()
+  await panel.locator('input[type=file]').setInputFiles({ name: 'front.png', mimeType: 'image/png', buffer: highRes })
+  await panel.getByAltText('正面参考图').waitFor()
+  await panel.getByRole('button', { name: '右侧面' }).click()
+  await panel.getByLabel('面提示词').fill('原木色饰面')
+  await panel.getByLabel('面提示词').blur()
+  await panel.locator('input[type=file]').setInputFiles({ name: 'side.png', mimeType: 'image/png', buffer: highRes })
+  await panel.getByAltText('右侧面参考图').waitFor()
+  await panel.getByLabel('旋转').press('ArrowRight')
+  await panel.getByRole('button', { name: '完成' }).click()
+  const countBefore = submitted
+  await page.getByRole('button', { name: '发送预览' }).click()
+  const layout = page.getByRole('dialog', { name: '发送预览' })
+  await layout.getByRole('button', { name: '空间标注图' }).click()
+  await layout.getByAltText('空间标注图').waitFor()
+  assert.equal(submitted, countBefore)
+  const boxItem = previewBody.annotations.at(-1)
+  assert.equal(boxItem.name, '衣柜')
+  assert.equal(boxItem.yaw, 1)
+  assert.equal(boxItem.room.length, 6)
+  assert.ok(boxItem.distance > 0)
+  assert.equal(boxItem.faces.正面.description, '奶白柜门')
+  assert.equal(boxItem.faces.右侧面.description, '原木色饰面')
+  assert.notEqual(boxItem.faces.正面.reference_asset_id, boxItem.faces.右侧面.reference_asset_id)
+  assert.deepEqual(previewBody.annotations.slice(0, 3), annotations)
+  await layout.getByRole('button', { name: '开始渲染' }).click()
+  await page.getByText('图片编辑 · 生成中').waitFor()
+  assert.deepEqual(submittedBodies.at(-1), previewBody)
+  ;[...jobs.values()].at(-1).status = 'succeeded'
+  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  await page.reload()
+  await sourceThumb.click()
+  await page.locator('[data-face="正面"]').waitFor()
+  assert.deepEqual(savedAnnotations.get(annotationSource.id).at(-1), boxItem)
   await page.getByRole('button', { name: '智能分析' }).click()
   await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
   const analysisJob = [...jobs.values()].at(-1)
@@ -584,7 +675,7 @@ try {
   await page.getByText('上次提交结果未确认。').waitFor()
   await page.reload()
   await page.getByText('文生图 · 生成中').waitFor()
-  assert.equal(submitted, 7)
+  assert.equal(submitted, 8)
   console.log('Workspace browser test passed: upload, zoom, pan, fit, mask, undo/redo, annotations, analysis, generation, reload, account navigation, mobile layout, uncertain submission recovery.')
 } finally {
   await browser?.close()

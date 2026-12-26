@@ -13,7 +13,8 @@ from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
 from webapp.backend.errors import ServiceError
 from webapp.backend.generation_settings import GenerationSettings
-from webapp.backend.jobs import GenerationBody, JobStore
+from webapp.backend.jobs import BoxAnnotation, GenerationBody, JobStore
+from webapp.backend.layout import layout_messages
 from webapp.backend.provider import ImageProvider, ProviderError
 from webapp.backend.settings import WebSettings
 
@@ -65,7 +66,7 @@ def load_canvas_image(raw: bytes, code: str, detail: str):
     raise ServiceError(400, code, detail)
 
 
-def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list[dict]:
+def build_messages(body: GenerationBody, owner: str, assets: AssetStore, preview_labels=None) -> list[dict]:
     # Reuse the desktop prompt rules. Qt is used only for off-screen QImage operations.
     from app.api.image_codec import pil_to_qimage
     from app.api.prompt_builder import build_generation_messages
@@ -74,6 +75,8 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list
     source_bytes = None
     if body.source_asset_id:
         source_bytes = assets.read(owner, str(body.source_asset_id))
+        if any(isinstance(item, BoxAnnotation) for item in body.annotations):
+            return layout_messages(body, owner, assets, source_bytes, preview_labels)
         source = load_canvas_image(source_bytes, "invalid_source", "原图不可用")
     if body.mask_asset_id:
         with Image.open(io.BytesIO(assets.read(owner, str(body.mask_asset_id)))) as image:
@@ -89,6 +92,8 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list
     annotations = [SpatialAnnotation(**item.model_dump(exclude={"points", "reference_asset_id"}),
                                      points=tuple(item.points)) for item in body.annotations]
     guide = annotation_guide(source_bytes, annotations) if annotations and source_bytes else None
+    if preview_labels is not None:
+        preview_labels.extend(f"{i}. {item.name} {item.description}" for i, item in enumerate(annotations, 1))
     params = GenerateParams(prompt=body.prompt, mode=EditMode(body.mode),
                             aspect_ratio=body.aspect_ratio, resolution=body.resolution,
                             prompt_style_name=body.prompt_style_name, prompt_style_prompt=body.prompt_style_prompt,

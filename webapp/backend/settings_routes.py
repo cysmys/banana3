@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import admin_mutation, admin_session, current_session, mutation_session
 from webapp.backend.camera_settings import camera_prompt, save_camera_prompt
+from webapp.backend.layout import layout_prompt
+from webapp.backend.errors import ServiceError
 from webapp.backend.server_config import preference, set_preference
 from webapp.backend import credits
 
@@ -20,7 +22,7 @@ class PreferenceBody(BaseModel):
     low_quota_cny: Decimal = Field(ge=0, le=1_000_000, allow_inf_nan=False)
 
 
-class CameraPromptBody(BaseModel):
+class PromptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     template: str = Field(min_length=1, max_length=8000)
 
@@ -64,8 +66,24 @@ def get_camera_prompt(request: Request, actor: SessionUser = Depends(admin_sessi
 
 
 @router.patch("/admin/camera-prompt")
-def update_camera_prompt(body: CameraPromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+def update_camera_prompt(body: PromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
     return {"template": save_camera_prompt(request.app.state.assets.db, body.template)}
+
+
+@router.get("/admin/layout-prompt")
+def get_layout_prompt(request: Request, actor: SessionUser = Depends(admin_session)):
+    return {"template": layout_prompt(request.app.state.assets.db)}
+
+
+@router.patch("/admin/layout-prompt")
+def update_layout_prompt(body: PromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    template = body.template.strip()
+    if not template:
+        raise ServiceError(422, "empty_prompt", "请填写立体布局基础提示词")
+    with request.app.state.assets.db.transaction() as conn:
+        conn.execute("""INSERT INTO layout_prompt_settings VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET template=excluded.template""", (template,))
+    return {"template": template}
 
 
 @router.patch("/admin/provider")

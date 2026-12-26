@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
 import { CameraViewDialog } from './CameraViewDialog'
+import { LayoutPreview, type PreviewData } from './LayoutPreview'
 import { emptyEditor, type Annotation, type EditorState, type Shape } from './editor'
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
 import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
@@ -52,6 +53,7 @@ const paths: Record<string, string> = {
   erase: 'M3 14l9-11 9 8-9 10H9z M8 9l9 8',
   analyze: 'M9 3h6 M12 3v4 M4 9V5h4 M20 9V5h-4 M4 15v4h4 M20 15v4h-4 M9 12h6 M12 9v6',
   annotate: 'M4 5h16v14H4z M4 9h3 M17 15h3',
+  box: 'M12 2L22 7.5V17L12 22 2 17V7.5Z M2 7.5L12 13 22 7.5 M12 13V22',
   edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
   camera: 'M7 7l2-3h6l2 3h4v12H3V7z M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
   upscale: 'M4 10V4h6 M14 4h6v6 M4 14v6h6 M20 14v6h-6',
@@ -87,6 +89,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [prompt, setPrompt] = useState('')
   const [stylePicker, setStylePicker] = useState<StyleKind | null>(null)
   const [cameraOpen, setCameraOpen] = useState(false)
+  const [preview, setPreview] = useState<{ body: JobInput; data: PreviewData } | null>(null)
+  const [previewing, setPreviewing] = useState(false)
   const [promptStyle, setPromptStyle] = useState<StyleChoice | null>(null)
   const [ratio, setRatio] = useState('原图比例')
   const [jobMenu, setJobMenu] = useState<string | null>(null)
@@ -183,6 +187,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     return write
   }
   useEffect(() => {
+    setPreview(null)
     setAnnotationLoad(null)
     if (!asset) return
     const assetId = asset.id
@@ -375,10 +380,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     }
   }
 
-  async function generate(presetStyle?: StyleChoice) {
-    if (generating || uploading || pending) return
+  async function generate(presetStyle?: StyleChoice, previewOnly = false) {
+    if (generating || uploading || pending || previewing) return
     const taskMode = presetStyle ? 'image_to_image' : mode
-    if (insufficientQuota) {
+    if (insufficientQuota && !previewOnly) {
       setError('剩余额度不足，无法生图，请联系管理员充值。'); return
     }
     if (taskMode !== 'upscale' && !prompt.trim() && !promptStyle && !presetStyle && !(taskMode === 'image_to_image' && editor.annotations.length)) {
@@ -401,6 +406,15 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       body.annotations = editor.annotations
       body.persist_annotations = false
     }
+    if (previewOnly) {
+      setPreviewing(true); setError('')
+      try {
+        const data = await apiRequest<PreviewData>('/layout-preview', { method: 'POST', csrf, body })
+        if (editorState.current === editor && editorHandle.current) setPreview({ body, data })
+        else setError('画布已变化，请重新预览。')
+      } catch (err) { setError(errorText(err)) } finally { setPreviewing(false) }
+      return
+    }
     await queue(body, taskMode === 'inpaint' && editor.hasMask)
   }
 
@@ -420,10 +434,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
 
   function chooseTool(next: Tool) {
     if (!asset && next !== 'select') { setError('请先打开或选择原图。'); return }
-    if (next === 'annotate' && !annotationReady) { setError('请先载入原图标注。'); return }
+    if ((next === 'annotate' || next === 'box') && !annotationReady) { setError('请先载入原图标注。'); return }
     setToolMode(next); setError('')
     if (next === 'brush' || next === 'eraser') setMode('inpaint')
-    if (next === 'annotate') setMode('image_to_image')
+    if (next === 'annotate' || next === 'box') setMode('image_to_image')
   }
   function analyze() {
     if (!asset) { setError('请先打开或选择原图。'); return }
@@ -500,6 +514,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           <span className="tool-divider" />
           {tool('analyze', '智能分析', analyze)}
           {tool('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
+          {tool('box', '立方体摆放', () => chooseTool('box'), toolMode === 'box')}
           {tool('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
           {tool('style', '调整风格', () => {
             if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
@@ -552,7 +567,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               {mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
                 onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
             </div>
-            <button className="generate" disabled={generating || uploading || !!pending ||
+            {mode === 'image_to_image' && editor.annotations.length > 0 &&
+              <button className="secondary preview-action" type="button" disabled={previewing || uploading || generating || !!pending}
+                onClick={() => void generate(undefined, true)}>{previewing ? '合成中…' : '发送预览'}</button>}
+            <button className="generate" disabled={generating || uploading || !!pending || previewing ||
               (mode === 'image_to_image' && !!asset && !annotationReady) ||
               insufficientQuota}>
               {generating ? '正在渲染' : '开始渲染'}</button>
@@ -565,7 +583,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               <button type="button" className="secondary" onClick={() => {
                 setError(''); setAnnotationRetry(value => value + 1)
               }}>重新读取标注</button></div>}
-          {annotationSave === 'saving' && <div className="source-note" role="status">正在保存原图标注…</div>}
+          {annotationSave === 'saving' && <div className="source-note save-overlay" role="status">正在保存原图标注…</div>}
           {asset && annotationSave === 'failed' && <div className="pending-notice" role="alert">原图标注尚未保存。
             <button type="button" className="secondary" onClick={() => {
               const draft = annotationDrafts.current.get(asset.id)
@@ -633,6 +651,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       }} />}
     {settingsOpen && <SettingsDialog session={session} quota={quota} onClose={() => setSettingsOpen(false)}
       onSaved={() => void refreshQuota()} onRefresh={() => void refreshQuota(true)} />}
+    {preview && preview.body.source_asset_id === asset?.id && <LayoutPreview data={preview.data}
+      disabled={generating || uploading || !!pending || insufficientQuota} close={() => setPreview(null)}
+      send={() => { setPreview(null); void queue(preview.body) }} />}
     {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {quotaNotice && <div className="quota-notice" role="status">

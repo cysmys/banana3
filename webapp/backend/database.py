@@ -152,6 +152,11 @@ MIGRATIONS = (
             id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE layout_prompt_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
+        )""",
+    ),
 )
 
 

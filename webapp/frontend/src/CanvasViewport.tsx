@@ -5,8 +5,12 @@ import { bounds, CanvasEditor, clamp, contains, corners, moveAnnotation, rectang
   type Annotation, type EditorState, type Point, type Shape } from './editor'
 import { retryLocalImage, thumbnailUrl, type Asset, type Region } from './workspaceApi'
 import { CanvasPreviews } from './CanvasPreviews'
+import { boxHandles, hitSide, newBox, project, transformBox, type Box, type Side } from './box'
+import { BoxPanel } from './BoxPanel'
+import { RoomCalibration } from './RoomCalibration'
+import { calibration, moveOnFloor, place, type Room } from './room'
 
-export type Tool = 'select' | 'brush' | 'eraser' | 'annotate'
+export type Tool = 'select' | 'brush' | 'eraser' | 'annotate' | 'box'
 export interface EditorHandle {
   undo: () => void; redo: () => void; clearMask: () => void; exportMask: () => Promise<File | null>
   addRegions: (regions: Region[]) => void; deleteSelected: () => void
@@ -35,6 +39,24 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   const [panning, setPanning] = useState(false)
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [selected, setSelected] = useState(-1)
+  const [side, setSide] = useState<Side>('正面')
+  const [calibrating, setCalibrating] = useState(false)
+  const [confirmedRoom, setConfirmedRoom] = useState<Room>()
+  const room = (annotations.find(item => item.shape === 'box') as Box | undefined)?.room ?? confirmedRoom
+  function confirmRoom(value: Room) {
+    setConfirmedRoom(value)
+    setCalibrating(false)
+    const camera = calibration(value)!
+    if (annotations.some(item => item.shape === 'box')) {
+      editor.current?.setAnnotations(annotations.map(item => {
+        if (item.shape !== 'box') return item
+        const box = item as Box
+        const center = (box.xmin + box.xmax) / 2
+        const [x, z] = box.room ? [center, box.distance!] : camera.floor([center, box.ymax])
+        return place({ ...box, room: value, horizon: camera.vp[1] }, x, z)
+      }))
+    }
+  }
   const [polygon, setPolygon] = useState<Point[]>([])
   const [preview, setPreview] = useState<Annotation | null>(null)
   const [name, setName] = useState('')
@@ -55,7 +77,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     drag.current = null; space.current = false; setPanning(false)
     if (previousDrag && stage.current?.hasPointerCapture(previousDrag.id)) stage.current.releasePointerCapture(previousDrag.id)
     setSelected(-1); setPreview(null); setPolygon([]); polygonRef.current = []
-    setAnnotations([]); fit()
+    setAnnotations([]); setConfirmedRoom(undefined); setCalibrating(false); fit()
     if (!asset || !maskCanvas.current) return
     let previousAnnotations = '[]'
     const instance = new CanvasEditor(maskCanvas.current, asset.width, asset.height, state => {
@@ -136,6 +158,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     }
   })
   useEffect(() => { polygonRef.current = []; setPolygon([]); setPreview(null); if (tool !== 'annotate') setSelected(-1) }, [tool, shape])
+  useEffect(() => {
+    if (tool === 'box' && !room) setCalibrating(true)
+    if (tool !== 'box') setCalibrating(false)
+  }, [tool, !!room, asset?.id])
   function position(event: { clientX: number; clientY: number }): Point {
     const rect = stage.current!.getBoundingClientRect(), v = viewRef.current
     return [(event.clientX - rect.left - rect.width / 2 - v.x) / v.scale / asset!.width + .5,
@@ -160,24 +186,45 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       catch { onError('无法创建此尺寸的蒙版。'); return }
       capture(event, { id, kind: 'stroke', last: p }); return
     }
-    if (tool !== 'select' && tool !== 'annotate') return
+    if (tool !== 'select' && tool !== 'annotate' && tool !== 'box') return
+    if (tool === 'box' && !room) { setCalibrating(true); return }
     const tolerance = 9 / viewRef.current.scale
     const near = (q: Point) => Math.hypot((p[0] - q[0]) * asset.width, (p[1] - q[1]) * asset.height) <= tolerance
     const current = annotations[selected]
     if (current) {
-      const handles = current.shape === 'polygon' ? current.points : corners(current)
+      const handles = current.shape === 'box' ? boxHandles(current as Box, asset.width, asset.height) :
+        current.shape === 'polygon' ? current.points : corners(current)
       const handle = handles.findIndex(near)
       if (handle >= 0) {
         capture(event, { id, kind: 'annotation', index: selected, start: p, original: current, handle }); return
       }
     }
     let hit = -1
-    for (let i = annotations.length - 1; i >= 0; i--) if (contains(annotations[i], p)) { hit = i; break }
+    for (let i = annotations.length - 1; i >= 0; i--) {
+      const item = annotations[i]
+      if (item.shape === 'box') {
+        if (tool === 'annotate') continue
+        const face = hitSide(item as Box, asset.width, asset.height, p)
+        if (!face) continue
+        setSide(face); hit = i; break
+      }
+      if (tool !== 'box' && contains(item, p)) { hit = i; break }
+    }
     if (hit >= 0) {
       setSelected(hit)
       capture(event, { id, kind: 'annotation', index: hit, start: p, original: annotations[hit], handle: -1 }); return
     }
     setSelected(-1)
+    if (tool === 'box' && inside && room) {
+      const [x,z] = calibration(room)!.floor(p)
+      if (z < -.001 || x < 0 || x > 1 || z > 1.6) { onError('请点击校准后的地面放置立方体。'); return }
+      onError('')
+      if (annotations.length >= 20) { onError('每张图片最多可放置 20 个标注或立方体。'); return }
+      const box = newBox(p, room)
+      editor.current.setAnnotations([...annotations, box])
+      setSide('正面'); setSelected(annotations.length)
+      return
+    }
     // In selection mode, dragging the image or empty canvas pans the view.
     // Annotation handles and shapes retain priority above.
     if (tool === 'select') {
@@ -209,7 +256,15 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     } else if (d.kind === 'draw') setPreview(rectangle(d.start, p, shape))
     else {
       let next: Annotation
-      if (d.handle < 0) next = moveAnnotation(d.original, p[0] - d.start[0], p[1] - d.start[1])
+      if (d.original.shape === 'box' && (d.original as Box).room) {
+        const box = d.original as Box
+        if (d.handle < 0) next = moveOnFloor(box, p[0] - d.start[0], p[1] - d.start[1])
+        else {
+          const changed = transformBox(box, d.handle, d.start, p)
+          next = place(changed, (changed.xmin + changed.xmax)/2, box.distance!)
+        }
+      } else if (d.handle < 0) next = moveAnnotation(d.original, p[0] - d.start[0], p[1] - d.start[1])
+      else if (d.original.shape === 'box') next = transformBox(d.original as Box, d.handle, d.start, p)
       else if (d.original.shape === 'polygon') {
         const points = d.original.points.map((q, i) => i === d.handle ? p : q)
         next = { ...d.original, ...bounds(points), points }
@@ -239,7 +294,18 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   }
   const transform = `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.scale})`
   const layerStyle = asset ? { width: asset.width, height: asset.height, transform } : undefined
-  const display = annotations.map((a, i) => drag.current?.kind === 'annotation' && drag.current.index === i && preview ? preview : a)
+  const display = annotations.map((a, i) => preview && (drag.current?.kind === 'annotation' && drag.current.index === i ||
+    preview.shape === 'box' && selected === i) ? preview : a)
+  const selectedBox = display[selected]?.shape === 'box' ? display[selected] as Box : null
+  function updateBox(box: Box, commit: boolean) {
+    if (box.room) box = place(box, (box.xmin + box.xmax)/2, box.distance!)
+    if (!commit) { setPreview(box); return }
+    setPreview(null)
+    if (JSON.stringify(box) === JSON.stringify(annotations[selected])) return
+    const next = annotations.slice()
+    next[selected] = box
+    editor.current?.setAnnotations(next)
+  }
   const drawing = preview && drag.current?.kind === 'draw' ? [...display, preview] : display
   const sx = asset?.width ?? 1, sy = asset?.height ?? 1
   return <div className="canvas-area" onDragOver={event => event.preventDefault()}
@@ -252,10 +318,23 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       {asset ? <>
         <canvas ref={maskCanvas} className="canvas-layer mask-layer" style={layerStyle} aria-hidden="true" />
         <svg className="canvas-layer annotation-layer" style={layerStyle} viewBox={`0 0 ${sx} ${sy}`} aria-hidden="true">
+          <svg style={{ width: sx, height: sy, overflow: 'hidden' }}>
+            {display.map((item, index) => item.shape === 'box' && project(item as Box, sx, sy).map(face =>
+              <polygon key={index + face.side} data-face={face.side}
+                points={face.points.map(([x, y]) => `${x*sx},${y*sy}`).join(' ')}
+                fill={selected === index && side === face.side ? '#f6d589' : `rgb(${face.shade} ${face.shade} ${face.shade})`}
+                stroke={selected === index ? '#e3a723' : '#494e55'} strokeWidth={1.5 / view.scale} />))}
+          </svg>
+          {selectedBox && boxHandles(selectedBox, sx, sy).map(([x, y], i) =>
+            <g key={i} data-box-handle={i} transform={`translate(${x*sx} ${y*sy}) scale(${1/view.scale})`}>
+              <circle r="10" fill="#f5c451" stroke="#151921" />
+              <text textAnchor="middle" y="5" fill="#151921" fontSize="15">{i ? '↻' : '↗'}</text>
+            </g>)}
           {regions.map((r, i) => <rect key={`region-${i}`} x={r.xmin * sx} y={r.ymin * sy}
             width={(r.xmax - r.xmin) * sx} height={(r.ymax - r.ymin) * sy}
             fill="none" stroke="#58a6ff" strokeWidth={1.5 / view.scale} strokeDasharray={`${5 / view.scale} ${4 / view.scale}`} />)}
           {drawing.map((a, i) => {
+            if (a.shape === 'box') return null
             const x = a.xmin * sx, y = a.ymin * sy, w = (a.xmax - a.xmin) * sx, h = (a.ymax - a.ymin) * sy
             const color = selected === i ? '#f5c451' : '#ffe600'
             const style = { stroke: color, strokeWidth: 2 / view.scale, fill: '#ffe60018' }
@@ -275,6 +354,28 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
         <p>打开图片或拖入图片开始编辑</p><button className="secondary" onClick={onOpen}>打开图片</button></div>}
     </div>
     {asset && <button className="zoom-pill" onClick={fit} title="适应画布">{Math.round(view.scale * 100)}% · 适应</button>}
+    {asset && tool === 'box' && !selectedBox && <div className="tool-options">
+      <button className="secondary" onClick={() => setCalibrating(true)}>{room ? '重新校准透视' : '校准透视'}</button>
+      {room && <small>点击地面添加，拖动柜体移动</small>}
+    </div>}
+    {asset && calibrating && <RoomCalibration asset={asset} previous={room} confirm={confirmRoom} cancel={() => setCalibrating(false)} />}
+    {selectedBox && <BoxPanel key={selected} box={selectedBox} index={selected} side={side} select={setSide}
+      width={sx} height={sy} change={updateBox} remove={deleteSelected} close={() => setSelected(-1)}
+      upload={file => {
+        const instance = editor.current
+        void uploadReference(file).then(id => {
+          if (!id || !instance || instance !== editor.current) return
+          const next = instance.state().annotations
+          if (JSON.stringify(next[selected]) !== JSON.stringify(selectedBox)) {
+            callbacks.current.onError('上传期间立方体已变化，请重新选择参考图。')
+            return
+          }
+          const design = selectedBox.faces[side] ?? { name: '', description: '' }
+          const updated: Box = { ...selectedBox, faces: { ...selectedBox.faces, [side]: { ...design, reference_asset_id: id } } }
+          next[selected] = updated
+          instance.setAnnotations(next)
+        })
+      }} />}
     {tool === 'annotate' && selected >= 0 && annotations[selected] && <div className="annotation-editor">
       <strong>标注 {selected + 1}</strong>
       <input aria-label="标注名称" placeholder="物品名称" maxLength={80} value={name} onChange={e => setName(e.target.value)} />

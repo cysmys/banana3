@@ -1,4 +1,4 @@
-export type Shape = 'rect' | 'ellipse' | 'polygon'
+export type Shape = 'rect' | 'ellipse' | 'polygon' | 'box'
 export type Point = [number, number]
 export interface Annotation {
   xmin: number; ymin: number; xmax: number; ymax: number

@@ -152,11 +152,11 @@ def inspect(root: Path, log: Path, settings) -> tuple[dict, list[dict]]:
             metadata = {k: str(item.get(k) or "")[:8000 if k == "prompt" else 160]
                         for k in ("prompt", "mode", "aspect_ratio", "resolution", "note")}
             # Preserve valid annotation geometry without copying arbitrary fields.
-            from webapp.backend.jobs import AnnotationBody
+            from webapp.backend.jobs import PlaneAnnotation
             annotations = []
             for annotation in (item.get("annotations") or []) if isinstance(item.get("annotations"), list) else []:
                 try:
-                    annotations.append(AnnotationBody.model_validate(annotation).model_dump(mode="json"))
+                    annotations.append(PlaneAnnotation.model_validate(annotation).model_dump(mode="json"))
                 except ValueError:
                     issues.append(f"无效标注 {relative}")
             metadata["annotations"] = annotations[:20]

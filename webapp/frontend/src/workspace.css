@@ -47,6 +47,34 @@
 }
 .canvas-stage { position: absolute; inset: 12px var(--canvas-right) 34px var(--canvas-left); overflow: hidden; outline: none; touch-action: none; }
 .canvas-stage.tool-select { cursor: grab; }
+.canvas-stage.tool-box { cursor: crosshair; }
+.room-dialog { width: min(1120px, 96vw); max-height: 95dvh; overflow: auto; padding: 16px; border-radius: 16px;
+  background: var(--surface); color: inherit; border: 1px solid var(--line); }
+.room-dialog header, .room-dialog footer { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
+.room-dialog p { font-size: 14px; margin: 12px 0; }
+.room-photo { position: relative; margin: 0 auto 14px; }
+.room-photo img, .room-photo svg { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; touch-action: none; }
+.save-overlay { position: absolute; right: 18px; top: 8px; pointer-events: none; padding: 4px 8px; background: var(--surface); border-radius: 6px; }
+.annotation-editor.box-panel { width: min(278px, 48%); gap: 7px; }
+.box-panel.panel-left { left: var(--canvas-left); right: auto; }
+.viewport:has(.box-panel) .tool-options { display: none; }
+.box-panel header, .layout-preview header { display: flex; align-items: center; justify-content: space-between; }
+.box-panel .box-slider { display: grid; grid-template-columns: 42px 1fr 38px; align-items: center; font-size: 12px; }
+.box-slider input { padding: 0; accent-color: var(--accent); }
+.box-slider output { text-align: right; }
+.box-faces { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.workbench .box-panel button { padding: 6px; }
+.box-faces button[aria-pressed=true], .layout-preview button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.workbench .preview-action { padding: 8px; font-size: 13px; white-space: nowrap; }
+.layout-preview { width: min(900px, 94vw); max-height: 92dvh; background: var(--surface); color: inherit;
+  border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+.layout-preview::backdrop { background: #000a; }
+.layout-preview h2 { font-size: 18px; margin: 0; }
+.layout-preview nav { display: flex; gap: 6px; overflow: auto; margin: 12px 0; }
+.layout-preview button { white-space: nowrap; font-size: 13px; }
+.layout-preview img { display: block; width: 100%; height: 48dvh; object-fit: contain; background: var(--canvas); }
+.layout-labels { max-height: 16dvh; overflow: auto; overflow-wrap: anywhere; line-height: 1.7; margin: 10px 0; font-size: 13px; }
+.layout-preview footer { text-align: right; }
 .canvas-stage.panning { cursor: grabbing; }
 .canvas-image {
   position: absolute; left: 50%; top: 50%; max-width: none; max-height: none; pointer-events: none;

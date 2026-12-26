@@ -121,6 +121,28 @@ def save_asset_annotations(asset_id: UUID, body: AssetAnnotationsBody, request: 
     return {"saved": True}
 
 
+@router.post("/layout-preview")
+def preview_layout(body: GenerationBody, request: Request, actor: SessionUser = Depends(mutation_session)):
+    from webapp.backend.worker import build_messages
+
+    if body.mode != "image_to_image" or not body.annotations:
+        raise ServiceError(422, "invalid_preview", "请选择带标注的原图")
+    jobs = request.app.state.jobs
+    jobs.check_annotation_references(actor.user_id, body.annotations)
+    if jobs.assets.get(actor.user_id, str(body.source_asset_id))["kind"] == "mask":
+        raise ServiceError(400, "invalid_source", "蒙版不能用作底图")
+    labels = []
+    content = build_messages(body, actor.user_id, jobs.assets, labels)[0]["content"]
+    images = []
+    for i, part in enumerate(content):
+        if part["type"] == "image_url":
+            title = "布局底图" if not images else "空间标注图" if len(images) == 1 else "参考图"
+            if len(images) >= 2 and content[i-1]["type"] == "text":
+                title = content[i-1]["text"].split("，")[0]
+            images.append({"title": title, "url": part["image_url"]["url"]})
+    return {"images": images, "labels": labels}
+
+
 @router.post("/jobs", status_code=202)
 def submit(body: GenerationBody, request: Request, actor: SessionUser = Depends(mutation_session)):
     config = request.app.state.server_config.for_user(actor.user_id)
