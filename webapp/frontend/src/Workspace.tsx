@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
+import { CameraViewDialog } from './CameraViewDialog'
 import { emptyEditor, type Annotation, type EditorState, type Shape } from './editor'
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
 import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
 import { assetDownloadUrl, assetFilename, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
-  type Asset, type Job, type JobInput, type Mode } from './workspaceApi'
+  type Asset, type CameraView, type Job, type JobInput, type Mode } from './workspaceApi'
 import { MAX_UPLOAD_BYTES, PHOTO_TYPES, preparePhoto } from './photoUpload'
 import './workspace.css'
 
@@ -25,6 +26,9 @@ const errors: Record<string, string> = {
   worker_stopped: '后台服务已停止', invalid_input: '原图或蒙版无效',
 }
 const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败。'
+const jobLabel = (job: Job) => job.camera_view
+  ? `改变视角 · ${job.camera_view.direction} ${job.camera_view.angle}°`
+  : modeLabels[job.mode]
 const pendingName = (id: string) => `workspace-pending:${id}`
 function readPending(id: string): string | null {
   try { return sessionStorage.getItem(pendingName(id)) } catch { return null }
@@ -49,6 +53,7 @@ const paths: Record<string, string> = {
   analyze: 'M9 3h6 M12 3v4 M4 9V5h4 M20 9V5h-4 M4 15v4h4 M20 15v4h-4 M9 12h6 M12 9v6',
   annotate: 'M4 5h16v14H4z M4 9h3 M17 15h3',
   edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
+  camera: 'M7 7l2-3h6l2 3h4v12H3V7z M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
   upscale: 'M4 10V4h6 M14 4h6v6 M4 14v6h6 M20 14v6h-6',
 }
 function Icon({ name }: { name: string }) {
@@ -62,12 +67,27 @@ interface Props {
   onLogout: () => Promise<void>
 }
 
+function recentImages(jobs: Job[]) {
+  const images = new Map<string, { asset: Asset; job?: Job; isSource: boolean }>()
+  for (const job of jobs) {
+    for (const result of job.results) {
+      // A previous result may already be listed as the source of a newer edit.
+      images.set(result.id, { asset: result, job, isSource: images.has(result.id) })
+    }
+    const source = job.source_asset
+    if (source && job.results.length) {
+      images.set(source.id, { asset: source, job: images.get(source.id)?.job, isSource: true })
+    }
+  }
+  return [...images.values()]
+}
+
 export function Workspace({ session, onPanel, onLogout }: Props) {
   const [mode, setMode] = useState<Mode>('text_to_image')
   const [prompt, setPrompt] = useState('')
   const [stylePicker, setStylePicker] = useState<StyleKind | null>(null)
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [promptStyle, setPromptStyle] = useState<StyleChoice | null>(null)
-  const [presetStyle, setPresetStyle] = useState<StyleChoice | null>(null)
   const [ratio, setRatio] = useState('原图比例')
   const [jobMenu, setJobMenu] = useState<string | null>(null)
   const [resolution, setResolution] = useState('1K')
@@ -259,7 +279,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   function selectAsset(next: Asset) {
     if (asset?.id === next.id) return true
     if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要切换图片吗？')) return false
-    autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null); setPresetStyle(null)
+    autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null)
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection([]); setMode('image_to_image'); setError('')
     return true
   }
@@ -274,7 +294,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }
   function changeMode(next: Mode) {
     setMode(next); setError('')
-    if (next !== 'image_to_image') setPresetStyle(null)
     if (next === 'upscale' && resolution === '1K') setResolution('2K')
   }
   function clearCanvas(resetPrompt = false) {
@@ -282,7 +301,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     autoSelect.current = null; uploadedMask.current = null
     setAsset(null); setMask(null); setMode('text_to_image'); setError('')
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection([])
-    setPresetStyle(null)
     if (resetPrompt) { setPrompt(''); setPromptStyle(null) }
   }
   async function uploadReference(file: File): Promise<string | null> {
@@ -341,7 +359,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       const job = await submitJob(body, csrf, key)
       if (!mounted.current) { writePending(userId, null); return }
       remember(null)
-      if (body.mode !== 'analyze') { autoSelect.current = job.id; autoRevision.current = revision }
+      if (body.mode !== 'analyze' && (!body.camera_view || (!editorState.current.hasMask && !mask))) {
+        autoSelect.current = job.id; autoRevision.current = revision
+      }
       mergeJob(job)
     } catch (err) {
       if (err instanceof ApiError && ((err.status >= 400 && err.status < 500) ||
@@ -355,35 +375,54 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     }
   }
 
-  async function generate(event?: FormEvent) {
-    event?.preventDefault()
-    if (busy || jobs.some(job => isActive(job) && job.mode !== 'analyze')) return
-    if (quota?.available_cny !== undefined && quota.price_cny !== undefined && Number(quota.available_cny) < Number(quota.price_cny)) {
+  async function generate(presetStyle?: StyleChoice) {
+    if (generating || uploading || pending) return
+    const taskMode = presetStyle ? 'image_to_image' : mode
+    if (insufficientQuota) {
       setError('剩余额度不足，无法生图，请联系管理员充值。'); return
     }
-    if (mode !== 'upscale' && !prompt.trim() && !promptStyle && !(mode === 'image_to_image' && (presetStyle || editor.annotations.length))) {
+    if (taskMode !== 'upscale' && !prompt.trim() && !promptStyle && !presetStyle && !(taskMode === 'image_to_image' && editor.annotations.length)) {
       setError('请输入提示词。'); return
     }
-    if (mode !== 'text_to_image' && !asset) { setError('请先打开或选择原图。'); return }
-    if (mode === 'image_to_image' && !annotationReady) { setError('请先载入原图标注。'); return }
-    if (mode === 'inpaint' && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
-    const body: JobInput = { mode, prompt: prompt.trim(), aspect_ratio: ratio, resolution }
+    if (taskMode !== 'text_to_image' && !asset) { setError('请先打开或选择原图。'); return }
+    if (taskMode === 'image_to_image' && !annotationReady) { setError('请先载入原图标注。'); return }
+    if (taskMode === 'inpaint' && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
+    const body: JobInput = { mode: taskMode, prompt: prompt.trim(), aspect_ratio: ratio, resolution }
     if (promptStyle) { body.prompt_style_name = promptStyle.name; body.prompt_style_prompt = promptStyle.prompt }
-    if (presetStyle && mode === 'image_to_image') { body.style_name = presetStyle.name; body.style_prompt = presetStyle.prompt }
-    if (mode !== 'text_to_image' && asset) body.source_asset_id = asset.id
-    if (mode === 'inpaint' && !editor.hasMask && mask) body.mask_asset_id = mask.id
-    if (mode === 'image_to_image') {
+    if (presetStyle) {
+      body.style_name = presetStyle.name
+      body.style_prompt = presetStyle.prompt
+      setMode('image_to_image')
+      setToolMode('select')
+    }
+    if (taskMode !== 'text_to_image' && asset) body.source_asset_id = asset.id
+    if (taskMode === 'inpaint' && !editor.hasMask && mask) body.mask_asset_id = mask.id
+    if (taskMode === 'image_to_image') {
       body.annotations = editor.annotations
       body.persist_annotations = false
     }
-    await queue(body, mode === 'inpaint' && editor.hasMask)
+    await queue(body, taskMode === 'inpaint' && editor.hasMask)
+  }
+
+  function openCameraView() {
+    if (!asset) { setError('请先打开或生成一张图片，再设置新视角。'); return }
+    if (insufficientQuota) { setError('剩余额度不足，无法生图，请联系管理员充值。'); return }
+    if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+    setError(''); setCameraOpen(true)
+  }
+
+  function applyCameraView(view: CameraView) {
+    if (!asset || generating || uploading || pending || insufficientQuota) return
+    setCameraOpen(false)
+    void queue({ mode: 'image_to_image', source_asset_id: asset.id, camera_view: view,
+      prompt: prompt.trim(), aspect_ratio: ratio, resolution, persist_annotations: false })
   }
 
   function chooseTool(next: Tool) {
     if (!asset && next !== 'select') { setError('请先打开或选择原图。'); return }
     if (next === 'annotate' && !annotationReady) { setError('请先载入原图标注。'); return }
     setToolMode(next); setError('')
-    if (next === 'brush' || next === 'eraser') { setMode('inpaint'); setPresetStyle(null) }
+    if (next === 'brush' || next === 'eraser') setMode('inpaint')
     if (next === 'annotate') setMode('image_to_image')
   }
   function analyze() {
@@ -406,9 +445,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     return () => window.removeEventListener('keydown', shortcuts)
   }, [asset])
 
-  const results = jobs.flatMap(job => job.results.map(item => ({ asset: item, job })))
+  const results = recentImages(jobs)
   const active = jobs.filter(isActive)
   const generating = busy || active.some(job => job.mode !== 'analyze')
+  const insufficientQuota = quota?.available_cny !== undefined && quota.price_cny !== undefined &&
+    Number(quota.available_cny) < Number(quota.price_cny)
   const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
   const analysis = analysisJob?.analysis ?? []
   useEffect(() => { setRegionSelection([]) }, [analysisJob?.id])
@@ -446,7 +487,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       </div>
     </header>
     <div className={`work-body ${collapsed ? 'history-collapsed' : ''}`}>
-      <section className="viewport">
+      <section className="viewport" aria-label="创作区">
         <CanvasViewport ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
           uploadReference={uploadReference}
           brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
@@ -462,8 +503,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           {tool('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
           {tool('style', '调整风格', () => {
             if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
+            if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+            if (!annotationReady) { setError('请先载入原图标注。'); return }
             setStylePicker('preset')
-          }, !!presetStyle)}
+          }, stylePicker === 'preset')}
+          {tool('camera', '改变视角', openCameraView, cameraOpen)}
           {tool('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
         </aside>
         {(toolMode === 'brush' || toolMode === 'eraser' || toolMode === 'annotate') && <div className="tool-options">
@@ -485,34 +529,33 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
             setRegionSelection([]); chooseTool('brush')
           }}>加入蒙版</button>
         </div>}
-        <form className={generating ? 'console generating' : 'console'} onSubmit={event => { if (generating) event.preventDefault(); else void generate(event) }}>
+        <form className={generating ? 'console generating' : 'console'} onSubmit={event => { event.preventDefault(); void generate() }}>
           <div className="console-head"><span className="mode-tag">{modeLabels[mode]}</span>
-            <span className="console-hint">Ctrl + Enter 生成</span></div>
+            <span className="console-hint">Ctrl + Enter 开始渲染</span></div>
           <textarea aria-label="提示词" value={prompt} maxLength={8000} placeholder={mode === 'upscale' ? '可选，输入放大补充要求…' : '输入提示词，描述希望生成或修改的效果…'}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void generate() } }} />
           <div className="console-controls">
-            <button type="button" className="secondary" onClick={() => setStylePicker('prompt')}>选择生成风格</button>
-            {promptStyle && <button type="button" className="secondary" onClick={() => setPromptStyle(null)}>{promptStyle.name} ×</button>}
-            {presetStyle && mode === 'image_to_image' && <button type="button" className="secondary"
-              onClick={() => setPresetStyle(null)}>调整风格 · {presetStyle.name} ×</button>}
-            <select aria-label="操作模式" value={mode} onChange={event => changeMode(event.target.value as Mode)}>
-              {(['text_to_image', 'image_to_image', 'inpaint', 'upscale'] as Mode[]).map(value =>
-                <option key={value} value={value}>{modeLabels[value]}</option>)}
-            </select>
-            <select aria-label="画面比例" value={ratio} onChange={event => setRatio(event.target.value)}>
-              {['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '原图比例'].map(value => <option key={value}>{value}</option>)}
-            </select>
-            <select aria-label="分辨率" value={resolution} onChange={event => setResolution(event.target.value)}>
-              {(mode === 'upscale' ? ['2K', '4K'] : ['1K', '2K', '4K']).map(value => <option key={value}>{value}</option>)}
-            </select>
-            {mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
-              onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
-            <div className="bar-spacer" />
+            <div className="console-options">
+              <button type="button" className="secondary" onClick={() => setStylePicker('prompt')}>选择生成风格</button>
+              {promptStyle && <button type="button" className="secondary" onClick={() => setPromptStyle(null)}>{promptStyle.name} ×</button>}
+              <select aria-label="操作模式" value={mode} onChange={event => changeMode(event.target.value as Mode)}>
+                {(['text_to_image', 'image_to_image', 'inpaint', 'upscale'] as Mode[]).map(value =>
+                  <option key={value} value={value}>{modeLabels[value]}</option>)}
+              </select>
+              <select aria-label="画面比例" value={ratio} onChange={event => setRatio(event.target.value)}>
+                {['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '原图比例'].map(value => <option key={value}>{value}</option>)}
+              </select>
+              <select aria-label="分辨率" value={resolution} onChange={event => setResolution(event.target.value)}>
+                {(mode === 'upscale' ? ['2K', '4K'] : ['1K', '2K', '4K']).map(value => <option key={value}>{value}</option>)}
+              </select>
+              {mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
+                onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
+            </div>
             <button className="generate" disabled={generating || uploading || !!pending ||
               (mode === 'image_to_image' && !!asset && !annotationReady) ||
-              (quota?.available_cny !== undefined && quota.price_cny !== undefined && Number(quota.available_cny) < Number(quota.price_cny))}>
-              {generating ? '正在生成' : '生图'}</button>
+              insufficientQuota}>
+              {generating ? '正在渲染' : '开始渲染'}</button>
           </div>
           {mode !== 'text_to_image' && <div className="source-note">{asset ? `原图 ${asset.width} × ${asset.height}` : '请先打开原图'}
             {mode === 'inpaint' && (editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
@@ -541,19 +584,22 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <input ref={maskInput} hidden type="file" accept="image/png,image/jpeg,image/webp"
           onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file, 'mask') }} />
       </section>
-      <aside className="history-rail">
-        <div className="rail-header"><button className="rail-toggle" title="折叠或展开任务栏" onClick={() => setCollapsed(!collapsed)}>{collapsed ? '‹' : '›'}</button>
-          {!collapsed && <strong>最近任务</strong>}</div>
+      <aside className="history-rail" aria-label="最近任务">
+        <div className="rail-header">
+          {!collapsed && <h2>最近任务</h2>}
+          <button className="rail-toggle" aria-expanded={!collapsed} aria-label={collapsed ? '展开任务栏' : '折叠任务栏'}
+            title="折叠或展开任务栏" onClick={() => setCollapsed(!collapsed)}>{collapsed ? '‹' : '›'}</button>
+        </div>
         {!collapsed && <>
           <div className="thumb-control"><label>缩略图 <select value={thumbSize} onChange={event => setThumbSize(event.target.value as typeof thumbSize)}>
             <option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label></div>
           <div className="rail-scroll">
             {pollError && <p className="error" role="alert">{pollError}</p>}
-            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{modeLabels[job.mode]} · {statusLabels[job.status]}</div>)}
+            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{jobLabel(job)} · {statusLabels[job.status]}</div>)}
             {jobs.filter(job => !isActive(job) && job.status !== 'succeeded').map(job =>
               <div className="job-item" key={job.id} onContextMenu={event => {
                 event.preventDefault(); setJobMenu(jobMenu === job.id ? null : job.id)
-              }}>{modeLabels[job.mode]} · {statusLabels[job.status]}<small>{errors[job.error_code ?? ''] ?? '任务未完成'}</small>
+              }}>{jobLabel(job)} · {statusLabels[job.status]}<small>{errors[job.error_code ?? ''] ?? '任务未完成'}</small>
                 {jobMenu === job.id && <button type="button" className="secondary" onClick={() => {
                   if (!window.confirm('从最近任务移除这条失败记录？使用日志会保留。')) return
                   void apiRequest(`/jobs/${job.id}/hide`, { method: 'POST', csrf }).then(() => {
@@ -562,14 +608,14 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
                 }}>删除记录</button>}
               </div>)}
             <div className={`thumb-list ${thumbSize}`}>
-              {results.map(({ asset: item, job }) => <div className="thumb-card" key={item.id}><button className={asset?.id === item.id ? 'thumb selected' : 'thumb'}
-                onClick={() => selectAsset(item)} title={`${modeLabels[job.mode]} · ${item.width}×${item.height}`}>
-                <img src={thumbnailUrl(item.id)} alt="生成结果" loading="lazy" decoding="async" onError={retryLocalImage} />
-                <small>{item.width} × {item.height}{job.prompt && <span className="job-prompt">{job.prompt}</span>}</small>
-              </button>{job.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
+              {results.map(({ asset: item, job, isSource }) => <div className="thumb-card" key={item.id}><button className={asset?.id === item.id ? 'thumb selected' : 'thumb'}
+                onClick={() => selectAsset(item)} aria-pressed={asset?.id === item.id} title={`${job ? jobLabel(job) : '原图'} · ${item.width}×${item.height}`}>
+                <img src={thumbnailUrl(item.id)} alt={isSource ? '原图' : '生成结果'} loading="lazy" decoding="async" onError={retryLocalImage} />
+                <span className="thumb-detail"><span className="thumb-dimensions">{item.width} × {item.height}</span>
+                  {isSource && <span className="source-label" aria-hidden="true">原图</span>}
+                  {job?.prompt && <span className="job-prompt" title={job.prompt}>{job.prompt}</span>}</span>
+              </button>{job?.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
                 onClick={() => setPrompt(job.prompt ?? '')}><Icon name="copy" /></button>}
-                {job.source_asset && <button type="button" className="secondary thumb-source"
-                  onClick={() => { if (job.source_asset) selectAsset(job.source_asset) }}>查看原图</button>}
               </div>)}
             </div>
             {!jobs.length && !pollError && <p className="rail-empty">生成的图片将在这里显示。</p>}
@@ -581,12 +627,14 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       onClose={() => setRecordsTab(null)} onRestore={restore} />}
     {stylePicker && <StylePicker key={stylePicker} kind={stylePicker} onClose={() => setStylePicker(null)}
       onSelect={style => {
-        if (stylePicker === 'prompt') setPromptStyle(style)
-        else { setPresetStyle(style); setMode('image_to_image'); setToolMode('select') }
         setStylePicker(null); setError('')
+        if (stylePicker === 'prompt') setPromptStyle(style)
+        else void generate(style)
       }} />}
     {settingsOpen && <SettingsDialog session={session} quota={quota} onClose={() => setSettingsOpen(false)}
       onSaved={() => void refreshQuota()} onRefresh={() => void refreshQuota(true)} />}
+    {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
+      onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {quotaNotice && <div className="quota-notice" role="status">
       <span>剩余额度 {quotaLabel(quota)}，已低于个人提醒阈值。</span>
       <button className="secondary" aria-label="关闭额度提醒" onClick={() => setQuotaNotice(false)}>关闭</button>

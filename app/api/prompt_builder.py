@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 
 from PySide6.QtGui import QImage
 
+from app.api.camera_prompt import DEFAULT_CAMERA_PROMPT
 from app.api.image_codec import (
     MAX_API_IMAGE_EDGE,
     compose_guided_and_bw_mask,
@@ -74,6 +75,8 @@ def build_generation_messages(
     annotation_guide_image: Optional[QImage] = None,
     annotation_reference_image: Optional[QImage] = None,
     annotation_references: Optional[dict[int, QImage]] = None,
+    camera_prompt_template: str = DEFAULT_CAMERA_PROMPT,
+    camera_subject: str = "",
 ) -> List[dict]:
     """
     根据当前工作模式、画布底图、画笔涂抹层和智能点选部位，构造精准的 OpenAI 兼容多模态消息体。
@@ -110,15 +113,16 @@ def build_generation_messages(
     base_url = qimage_to_data_url(base_image, max_edge=MAX_API_IMAGE_EDGE)
 
     # 水平机位改视角：只改变左右方位，不要求俯仰变化或局部蒙版编辑。
-    if params.camera_direction in ("左侧", "右侧") and params.camera_angle in (25, 45, 70):
-        angle_prompt = (
-            f"将拍摄机位围绕房间向{params.camera_direction}平移旋转{params.camera_angle}度，"
-            f"生成参考图中同一个房间的侧{params.camera_angle}度角透视效果图。"
-            "保持原拍摄高度与俯仰角不变，只改变水平左右机位。"
-            "严格保留原图中所有家具的款式、摆件细节、墙面材质、地板纹理、色彩搭配、灯光氛围以及它们之间的相对空间位置，"
-            "绝不改变原有物品的样貌和摆设。遵循真实的3D空间透视关系，自然合理地延伸展现原视角未拍到的侧墙与角落细节，"
-            "使其与原房间装修风格完全无缝统一。写实室内摄影质感，光影自然。"
-        )
+    if params.camera_direction in ("左侧", "右侧") and 1 <= params.camera_angle <= 90:
+        direction = params.camera_direction
+        if "{subject}" in camera_prompt_template:
+            direction = direction.removesuffix("侧")
+        angle_prompt = camera_prompt_template.replace("{direction}", direction).replace(
+            "{angle}", str(params.camera_angle))
+        if "{subject}" in angle_prompt:
+            angle_prompt = angle_prompt.replace("{subject}", camera_subject.strip() or "房间整体")
+        elif camera_subject.strip():
+            angle_prompt += f"拍摄主体为{camera_subject.strip()}。"
         extra_note = f"用户补充要求：{user_text}。" if user_text else ""
         return [{
             "role": "user",

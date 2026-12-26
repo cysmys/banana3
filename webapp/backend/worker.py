@@ -8,6 +8,7 @@ import time
 
 from PIL import Image, ImageChops, ImageDraw
 from app.core.models import EditMode, GenerateParams, SpatialAnnotation
+from webapp.backend.camera_settings import camera_prompt
 from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
 from webapp.backend.errors import ServiceError
@@ -92,6 +93,12 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore) -> list
                             aspect_ratio=body.aspect_ratio, resolution=body.resolution,
                             prompt_style_name=body.prompt_style_name, prompt_style_prompt=body.prompt_style_prompt,
                             style_name=body.style_name, style_prompt=body.style_prompt)
+    if body.camera_view:
+        params.camera_direction = body.camera_view.direction
+        params.camera_angle = body.camera_view.angle
+        return build_generation_messages(params, source, None, [],
+                                         camera_prompt_template=camera_prompt(assets.db),
+                                         camera_subject=body.camera_view.subject)
     reference = (load_canvas_image(assets.read(owner, str(body.reference_asset_id)), "invalid_reference", "参考图不可用")
                  if body.reference_asset_id else None)
     references = {}

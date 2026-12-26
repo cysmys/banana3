@@ -26,6 +26,7 @@ export function StylePicker({ kind, onClose, onSelect }: {
   return <div className="records-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
     <section className="style-picker" role="dialog" aria-modal="true" aria-label={title}>
       <header><strong>{title}</strong><button type="button" className="secondary" onClick={onClose}>关闭</button></header>
+      {kind === 'preset' && <small>点击风格即可开始渲染</small>}
       {error && <p role="alert" className="error">{error}</p>}
       {!styles && !error && <p>正在加载风格…</p>}
       {styles?.length === 0 && <p>风格库暂无内容。</p>}

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import admin_mutation, admin_session, current_session, mutation_session
+from webapp.backend.camera_settings import camera_prompt, save_camera_prompt
 from webapp.backend.server_config import preference, set_preference
 from webapp.backend import credits
 
@@ -17,6 +18,11 @@ router = APIRouter(prefix="/api")
 class PreferenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     low_quota_cny: Decimal = Field(ge=0, le=1_000_000, allow_inf_nan=False)
+
+
+class CameraPromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template: str = Field(min_length=1, max_length=8000)
 
 
 class CreditAmount(BaseModel):
@@ -50,6 +56,16 @@ def save_preferences(body: PreferenceBody, request: Request, actor: SessionUser 
 @router.get("/admin/provider")
 def get_provider(request: Request, actor: SessionUser = Depends(admin_session)):
     return request.app.state.server_config.view()
+
+
+@router.get("/admin/camera-prompt")
+def get_camera_prompt(request: Request, actor: SessionUser = Depends(admin_session)):
+    return {"template": camera_prompt(request.app.state.assets.db)}
+
+
+@router.patch("/admin/camera-prompt")
+def update_camera_prompt(body: CameraPromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    return {"template": save_camera_prompt(request.app.state.assets.db, body.template)}
 
 
 @router.patch("/admin/provider")

@@ -3,6 +3,7 @@ import type { SyntheticEvent } from 'react'
 import type { Annotation } from './editor'
 
 export type Mode = 'text_to_image' | 'image_to_image' | 'inpaint' | 'upscale'
+export interface CameraView { direction: '左侧' | '右侧'; angle: number; subject?: string }
 export interface Region { name: string; description: string; xmin: number; ymin: number; xmax: number; ymax: number }
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'timed_out'
 export interface Asset {
@@ -29,6 +30,7 @@ export interface Job {
   analysis?: Region[] | null
   annotations?: Annotation[]
   reference_asset_id?: string | null
+  camera_view?: CameraView | null
 }
 export interface JobInput {
   mode: Mode | 'analyze'
@@ -44,6 +46,7 @@ export interface JobInput {
   prompt_style_prompt?: string
   style_name?: string
   style_prompt?: string
+  camera_view?: CameraView
 }
 export const modeLabels: Record<Mode | 'analyze', string> = {
   text_to_image: '文生图', image_to_image: '图片编辑', inpaint: '局部修图', upscale: '画质放大', analyze: '画面分析',

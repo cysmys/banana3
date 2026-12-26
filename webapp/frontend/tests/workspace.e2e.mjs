@@ -23,6 +23,7 @@ const imageRequests = new Map()
 const submittedBodies = []
 const usageRanges = []
 let threshold = '20.00'
+let cameraTemplate = '向{direction}调整{angle}度。'
 let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
@@ -60,6 +61,11 @@ const api = httpServer(async (req, res) => {
     return json(res, req.method === 'POST' ? 201 : 200, { style })
   }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === '/api/admin/camera-prompt') {
+    if (role !== 'admin') return json(res, 403, {})
+    if (req.method === 'PATCH') cameraTemplate = JSON.parse(body).template
+    return json(res, 200, { template: cameraTemplate })
+  }
   if (path === '/api/admin/credits/price') return json(res, 200, { price_cny: '0.40' })
   if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56' })
   if (path === '/api/preferences') {
@@ -132,7 +138,7 @@ const api = httpServer(async (req, res) => {
     submittedBodies.push(input)
     const job = { id: randomUUID(), mode: input.mode, status: 'running', created_at: Date.now() / 1000,
       started_at: null, finished_at: null, error_code: null, results: [], source_asset_id: input.source_asset_id,
-      source_asset: assets.get(input.source_asset_id) ?? null }
+      source_asset: assets.get(input.source_asset_id) ?? null, camera_view: input.camera_view }
     submitted++; keys.set(key, job.id); jobs.set(job.id, job)
     if (uncertain) { uncertain = false; return json(res, 503, { error: { message: '模拟连接异常' } }) }
     return json(res, 202, { job })
@@ -167,6 +173,16 @@ try {
   await adminPage.getByLabel('密码').fill('test-only-password')
   await adminPage.getByRole('button', { name: '登录', exact: true }).click()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByRole('button', { name: '视角提示词' }).click()
+  const cameraPromptField = adminPage.getByRole('textbox', { name: '视角提示词' })
+  await cameraPromptField.fill('测试：机位向{direction}旋转{angle}度。')
+  await adminPage.getByRole('button', { name: '保存视角提示词' }).click()
+  await adminPage.getByText('视角提示词已保存。').waitFor()
+  await adminPage.getByRole('button', { name: '用户管理' }).click()
+  await adminPage.getByRole('button', { name: '视角提示词' }).click()
+  await cameraPromptField.waitFor()
+  assert.equal(await cameraPromptField.inputValue(), '测试：机位向{direction}旋转{angle}度。')
+  await adminPage.getByRole('button', { name: '用户管理' }).click()
   await adminPage.getByText('user001', { exact: true }).waitFor()
   const navigation = adminPage.getByRole('navigation', { name: '管理设置' })
   await navigation.getByRole('button', { name: '服务配置' }).click()
@@ -212,6 +228,27 @@ try {
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('heading', { name: 'AI效果图创作工作台' }).waitFor()
   await page.getByRole('button', { name: '关闭额度提醒' }).waitFor()
+  const rail = page.getByRole('complementary', { name: '最近任务' })
+  const canvas = page.locator('.canvas-stage')
+  for (const width of [1440, 1366, 820]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 768 })
+    const [stageBox, promptBox, generateBox, railBox] = await Promise.all(
+      [canvas, page.locator('.console'), page.locator('.generate'), rail].map(item => item.boundingBox()))
+    assert.ok(stageBox.height > 0 && stageBox.y + stageBox.height <= promptBox.y, 'prompt must leave the canvas visible')
+    assert.ok(promptBox.x + promptBox.width <= railBox.x, 'prompt must stay out of the task panel')
+    assert.ok(generateBox.y + generateBox.height <= promptBox.y + promptBox.height, 'generate button must stay inside the prompt area')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    if (width >= 1366) {
+      const optionLineCount = await page.locator('.console-options').evaluate(options =>
+        new Set([...options.children].map(control => control.getBoundingClientRect().top)).size)
+      assert.equal(optionLineCount, 1, 'desktop prompt options must stay on one line')
+    }
+  }
+  const expandedWidth = (await canvas.boundingBox()).width
+  await rail.getByRole('button', { name: '折叠任务栏' }).click()
+  assert.ok((await canvas.boundingBox()).width > expandedWidth)
+  await rail.getByRole('button', { name: '展开任务栏' }).click()
+  await page.setViewportSize({ width: 1280, height: 800 })
   await page.getByRole('button', { name: '关闭额度提醒' }).waitFor({ state: 'hidden', timeout: 15000 })
   await page.reload()
   await page.getByRole('heading', { name: 'AI效果图创作工作台' }).waitFor()
@@ -266,12 +303,30 @@ try {
   assert.match(await page.getByRole('link', { name: '导出' }).getAttribute('download'), /\.webp$/)
   assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), /[?&]local=true$/)
   await page.unroute(imageWithoutFallback)
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: '导出' }).click()
+  ])
+  assert.match(download.suggestedFilename(), /\.webp$/)
+  assert.match(download.url(), /\/content\?download=true$/)
+  assert.equal(await download.failure(), null)
   await page.getByRole('button', { name: '选择生成风格' }).click()
   await page.getByRole('dialog', { name: '选择生成风格' }).getByRole('button', { name: /测试风格/ }).click()
   await page.getByRole('button', { name: '测试风格 ×' }).click()
+  assert.equal(submitted, 0)
+  const styleSource = [...assets.values()].at(-1)
+  await page.getByLabel('操作模式').selectOption('text_to_image')
   await page.getByRole('button', { name: '调整风格', exact: true }).click()
   await page.getByRole('dialog', { name: '调整风格' }).getByRole('button', { name: /测试风格/ }).click()
-  await page.getByRole('button', { name: '调整风格 · 测试风格 ×' }).click()
+  await page.getByText('图片编辑 · 生成中').waitFor()
+  assert.equal(await page.getByRole('button', { name: '正在渲染' }).isDisabled(), true)
+  assert.equal(submitted, 1)
+  assert.equal(submittedBodies[0].source_asset_id, styleSource.id)
+  assert.equal(submittedBodies[0].style_name, '测试风格')
+  assert.equal(submittedBodies[0].style_prompt, '测试风格提示')
+  const styleJob = [...jobs.values()][0]
+  styleJob.status = 'succeeded'
+  await page.getByRole('button', { name: '开始渲染', exact: true }).waitFor()
   const stage = page.locator('.canvas-stage')
   const before = await page.locator('.canvas-image').getAttribute('style')
   const box = await stage.boundingBox()
@@ -313,16 +368,23 @@ try {
   await page.locator('input[type=file]').nth(1).setInputFiles({ name: 'mask.png', mimeType: 'image/png', buffer: maskPng })
   await page.getByText('蒙版已上传', { exact: false }).waitFor()
   await page.locator('textarea').fill('模拟局部修改')
-  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await page.getByText('局部修图 · 生成中').waitFor()
-  assert.equal(submitted, 1)
+  assert.equal(await page.getByRole('button', { name: '正在渲染' }).isDisabled(), true)
+  assert.equal(await page.locator('.console.generating').count(), 1)
+  assert.equal(submitted, 2)
+  assert.equal(submittedBodies.at(-1).style_prompt, undefined)
   await page.reload()
   await page.getByText('局部修图 · 生成中').waitFor()
-  const job = [...jobs.values()][0]
+  const job = [...jobs.values()].at(-1)
   const result = { id: randomUUID(), kind: 'result', width: 800, height: 600, size_bytes: png.length, created_at: 2 }
   assets.set(result.id, result); job.status = 'succeeded'; job.results = [result]
-  await page.locator('.thumb').waitFor({ timeout: 10000 })
-  await page.locator('.thumb').click()
+  const uploadThumb = rail.locator('.thumb').filter({ has: page.locator(`img[src*="${job.source_asset_id}"]`) })
+  await uploadThumb.waitFor({ timeout: 10000 })
+  assert.equal(await rail.getByRole('button', { name: '查看原图' }).count(), 0)
+  await uploadThumb.click()
+  await page.waitForFunction(id => document.querySelector('.canvas-image')?.src.includes(id), job.source_asset_id)
+  await rail.getByAltText('生成结果').click()
   const imagePoint = async (x, y) => {
     const r = await page.locator('.canvas-image').boundingBox()
     return [r.x + r.width * x, r.y + r.height * y]
@@ -352,7 +414,7 @@ try {
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.ok(await alphaAt(.32, .35))
   await page.locator('textarea[aria-label="提示词"]').fill('模拟修图')
-  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await new Promise(resolve => setTimeout(resolve, 300))
   ;[...jobs.values()].at(-1).status = 'succeeded'
   await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
@@ -388,7 +450,7 @@ try {
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await stroke(.34, .61, .37, .64)
   const annotationSource = assets.get(submittedBodies.at(-1).source_asset_id)
-  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await new Promise(resolve => setTimeout(resolve, 300))
   const annotatedJob = [...jobs.values()].at(-1)
   assert.equal(annotatedJob.source_asset_id, annotationSource.id)
@@ -408,6 +470,11 @@ try {
   assert.equal(savedAnnotations.has(rendered.id), false)
   const annotatedCard = page.locator('.thumb-card').filter({ has: page.locator(`img[src*="${rendered.id}"]`) })
   const firstCard = page.locator('.thumb-card').filter({ has: page.locator(`img[src*="${result.id}"]`) })
+  const thumbnails = rail.getByLabel('缩略图')
+  for (const [size, pixels] of [['small', 42], ['large', 78], ['medium', 58]]) {
+    await thumbnails.selectOption(size)
+    assert.equal((await firstCard.locator('img').boundingBox()).width, pixels)
+  }
   const requireCanvasImage = async id => page.waitForFunction(idToShow => {
     const active = document.querySelector('.canvas-image')
     return active?.src.includes(idToShow) && active.complete && active.naturalWidth > 0
@@ -424,11 +491,52 @@ try {
   await requireCanvasImage(result.id)
   assert.equal(imageRequests.get(rendered.id), firstRenderedRequests)
   assert.equal(imageRequests.get(result.id), firstOlderRequests)
-  await annotatedCard.getByRole('button', { name: '查看原图' }).click()
+  const sourceThumb = rail.locator('.thumb').filter({ has: page.locator(`img[src*="${annotationSource.id}"]`) })
+  await annotatedCard.locator('.thumb').click()
+  await sourceThumb.click()
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), new RegExp(annotationSource.id))
   await page.reload()
-  await annotatedCard.getByRole('button', { name: '查看原图' }).click()
+  await sourceThumb.click()
+  await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
+  await page.getByLabel('提示词', { exact: true }).fill('')
+  await page.getByRole('button', { name: '改变视角' }).click()
+  const cameraDialog = page.getByRole('dialog', { name: '改变视角' })
+  const orbit = cameraDialog.getByRole('slider', { name: '水平视角' })
+  assert.ok((await cameraDialog.getByAltText('当前画布原图').getAttribute('src')).includes(annotationSource.id))
+  assert.equal(await cameraDialog.getByRole('button', { name: '应用视角并生成' }).isDisabled(), true)
+  const bounds = await orbit.boundingBox()
+  const orbitPoint = (x, y) => [bounds.x + bounds.width * x / 480, bounds.y + bounds.height * y / 316]
+  await page.mouse.move(...orbitPoint(240, 264))
+  await page.mouse.down()
+  await page.mouse.move(...orbitPoint(455, 145), { steps: 8 })
+  assert.equal(await orbit.getAttribute('aria-valuenow'), '90')
+  await page.mouse.move(...orbitPoint(44, 166), { steps: 8 })
+  await page.mouse.up()
+  assert.equal(await orbit.getAttribute('aria-valuenow'), '-90')
+  await orbit.press('ArrowRight')
+  assert.equal(await orbit.getAttribute('aria-valuenow'), '-75')
+  await cameraDialog.getByLabel('图中拍摄主体').fill('左侧餐柜')
+  const degrees = cameraDialog.getByRole('spinbutton')
+  await degrees.fill('91')
+  assert.equal(await cameraDialog.getByRole('button', { name: '应用视角并生成' }).isDisabled(), true)
+  await degrees.fill('50')
+  assert.equal(await orbit.getAttribute('aria-valuenow'), '50')
+  await cameraDialog.getByRole('button', { name: '应用视角并生成' }).click()
+  await page.getByText('改变视角 · 右侧 50° · 生成中').waitFor()
+  const cameraJob = [...jobs.values()].at(-1)
+  assert.deepEqual(submittedBodies.at(-1), { mode: 'image_to_image', source_asset_id: annotationSource.id,
+    camera_view: { direction: '右侧', angle: 50, subject: '左侧餐柜' }, prompt: '', aspect_ratio: '原图比例', resolution: '1K',
+    persist_annotations: false })
+  const cameraResult = { ...rendered, id: randomUUID() }
+  assets.set(cameraResult.id, cameraResult)
+  assetData.set(cameraResult.id, highRes)
+  cameraJob.results = [cameraResult]
+  cameraJob.status = 'succeeded'
+  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  assert.deepEqual(savedAnnotations.get(annotationSource.id), annotations)
+  assert.equal(await sourceThumb.count(), 1)
+  await sourceThumb.click()
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   await page.getByRole('button', { name: '智能分析' }).click()
   await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
@@ -472,11 +580,11 @@ try {
   await page.getByRole('button', { name: '新建画布' }).click()
   await page.locator('textarea').fill('模拟提交异常')
   uncertain = true
-  await page.getByRole('button', { name: '生图', exact: true }).click()
+  await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await page.getByText('上次提交结果未确认。').waitFor()
   await page.reload()
   await page.getByText('文生图 · 生成中').waitFor()
-  assert.equal(submitted, 5)
+  assert.equal(submitted, 7)
   console.log('Workspace browser test passed: upload, zoom, pan, fit, mask, undo/redo, annotations, analysis, generation, reload, account navigation, mobile layout, uncertain submission recovery.')
 } finally {
   await browser?.close()

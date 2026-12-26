@@ -46,6 +46,13 @@ class AnnotationBody(BaseModel):
         return self
 
 
+class CameraView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["左侧", "右侧"]
+    angle: int = Field(strict=True, ge=1, le=90)
+    subject: str = Field(default="", max_length=200)
+
+
 class GenerationBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["text_to_image", "image_to_image", "inpaint", "upscale", "analyze"]
@@ -61,12 +68,17 @@ class GenerationBody(BaseModel):
     reference_asset_id: UUID | None = None
     annotations: list[AnnotationBody] = Field(default_factory=list, max_length=20)
     persist_annotations: bool = True
+    camera_view: CameraView | None = None
 
     @model_validator(mode="after")
     def validate_mode(self):
         if self.style_prompt and self.mode != "image_to_image":
             raise ValueError("style transform requires image editing")
-        if self.mode not in ("upscale", "analyze") and not self.prompt.strip() and not self.annotations and not self.prompt_style_prompt and not self.style_prompt:
+        if self.camera_view and (self.mode != "image_to_image" or self.annotations or
+                                 self.style_prompt or self.style_name or self.prompt_style_prompt or self.prompt_style_name):
+            raise ValueError("camera view requires an independent image edit")
+        if (self.mode not in ("upscale", "analyze") and not self.prompt.strip() and not self.annotations and
+                not self.prompt_style_prompt and not self.style_prompt and not self.camera_view):
             raise ValueError("prompt required")
         if self.mode == "text_to_image" and (self.source_asset_id or self.mask_asset_id):
             raise ValueError("text generation cannot use assets")
@@ -118,7 +130,11 @@ class JobStore:
                      (mask["width"], mask["height"]) != (source["width"], source["height"])):
             raise ServiceError(400, "invalid_mask", "蒙版须与原图尺寸一致")
         # Keep existing idempotency fingerprints for clients that use the default behavior.
-        excluded = {"persist_annotations"} if body.persist_annotations else set()
+        excluded = {"persist_annotations": True} if body.persist_annotations else {}
+        if body.camera_view is None:
+            excluded["camera_view"] = True
+        elif not body.camera_view.subject:
+            excluded["camera_view"] = {"subject"}
         encoded = json.dumps(body.model_dump(mode="json", exclude=excluded),
                              ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
@@ -142,7 +158,7 @@ class JobStore:
                     int(time.time()), provider_origin(self.settings.base_url)))
                 if body.mode != "analyze":
                     credits.reserve(conn, owner, job_id)
-                if body.source_asset_id and body.mode == "image_to_image" and body.persist_annotations:
+                if body.source_asset_id and body.mode == "image_to_image" and body.persist_annotations and not body.camera_view:
                     self.record_annotations(conn, owner, str(body.source_asset_id), body.annotations)
         return self.get(owner, job_id)
 
@@ -166,6 +182,7 @@ class JobStore:
                 "source_asset": dict(source) if source else None, "status": row["status"],
                 "annotations": request.get("annotations", []), "reference_asset_id": request.get("reference_asset_id"),
                 "prompt": request.get("prompt", ""),
+                "camera_view": request.get("camera_view"),
                 "created_at": row["created_at"], "started_at": row["started_at"], "finished_at": row["finished_at"],
                 "error_code": row["error_code"], "usage": json.loads(row["usage_json"]) if row["usage_json"] else None,
                 "results": results, "analysis": json.loads(row["analysis_json"]) if row["analysis_json"] else None}

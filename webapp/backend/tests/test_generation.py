@@ -270,6 +270,72 @@ def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
         assert result["source_asset_id"] == source and fake.calls == 2
 
 
+def test_camera_view_uses_admin_template_and_preserves_annotations(generation_app, bootstrap_password, monkeypatch):
+    endpoint = "/api/admin/camera-prompt"
+    with TestClient(generation_app) as client, TestClient(generation_app) as user:
+        headers = sign_in(client, "admin", bootstrap_password)
+        account = client.post("/api/admin/users/auto", headers=headers).json()["user"]
+        user_headers = sign_in(user, account["username"], "123123")
+        template = "保持家具布局，向{direction}调整{angle}度。"
+        default_template = client.get(endpoint).json()["template"]
+        assert "拍摄主体为{subject}" in default_template
+        assert user.get(endpoint).status_code == 403
+        assert user.patch(endpoint, headers=user_headers, json={"template": template}).status_code == 403
+        assert client.patch(endpoint, headers=ORIGIN, json={"template": template}).status_code == 403
+        assert client.patch(endpoint, headers=headers, json={"template": "缺少参数"}).status_code == 422
+        assert client.patch(endpoint, headers=headers, json={"template": template}).json() == {"template": template}
+        assert client.get(endpoint).json()["template"] == template
+
+        source = upload(client, headers, png((100, 80))).json()["asset"]["id"]
+        annotation_url = f"/api/assets/{source}/annotations"
+        annotation = {"xmin": .1, "ymin": .2, "xmax": .7, "ymax": .8, "name": "沙发"}
+        assert client.patch(annotation_url, headers=headers, json={"annotations": [annotation]}).status_code == 200
+        before = client.get(annotation_url).json()
+        body = {"mode": "image_to_image", "source_asset_id": source, "aspect_ratio": "原图比例",
+                "camera_view": {"direction": "左侧", "angle": 75, "subject": "电视柜"}}
+        assert submit(client, headers, {**body, "source_asset_id": None}).status_code == 422
+        assert submit(client, headers, {**body, "annotations": [annotation]}).status_code == 422
+        for angle in (0, -1, 25.5, 91, 105):
+            assert submit(client, headers, {**body, "camera_view": {"direction": "左侧", "angle": angle}}).status_code == 422
+        for angle in range(15, 91, 15):
+            GenerationBody.model_validate({**body, "camera_view": {"direction": "右侧", "angle": angle}})
+        legacy = {**body, "camera_view": {"direction": "右侧", "angle": 70}}
+        assert GenerationBody.model_validate(legacy).camera_view.angle == 70
+        assert submit(client, headers, {**body, "camera_prompt_template": template}).status_code == 422
+        key = str(uuid4())
+        response = submit(client, headers, body, key)
+        assert response.status_code == 202
+        public_job = response.json()["job"]
+        assert public_job["camera_view"] == body["camera_view"]
+        assert template not in response.text
+        assert submit(client, headers, body, key).json()["job"]["id"] == public_job["id"]
+
+        jobs, assets = generation_app.state.jobs, generation_app.state.assets
+        job = jobs.claim()
+        messages_sent = []
+        fake = FakeProvider()
+        generate = fake.generate
+
+        def capture(messages):
+            messages_sent.extend(messages)
+            return generate(messages)
+
+        monkeypatch.setattr(fake, "generate", capture)
+        run_claimed(job, jobs, assets, fake)
+        assert jobs.get(job["owner_id"], job["id"])["status"] == "succeeded"
+        text, image = messages_sent[0]["content"]
+        assert "保持家具布局，向左侧调整75度。拍摄主体为电视柜。" in text["text"]
+        assert "沙发" not in text["text"]
+        assert image["type"] == "image_url"
+        assert client.get(annotation_url).json() == before
+        client.patch(endpoint, headers=headers, json={"template": default_template}).raise_for_status()
+        view = {"direction": "右侧", "angle": 50, "subject": "左侧餐柜"}
+        assert submit(client, headers, {**body, "camera_view": view}).status_code == 202
+        run_claimed(jobs.claim(), jobs, assets, fake)
+        assert messages_sent[-1]["content"][0]["text"].startswith(
+            "将拍摄机位围绕房间向右平移旋转50度，拍摄主体为左侧餐柜，生成参考图中同一个房间透视效果图。")
+
+
 def test_vision_response_uses_configured_model(monkeypatch):
     requests = []
     def respond(request):

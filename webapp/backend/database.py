@@ -147,6 +147,11 @@ MIGRATIONS = (
         """ALTER TABLE assets ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image/png'
             CHECK(media_type IN ('image/png','image/jpeg','image/webp'))""",
     ),
+    (
+        """CREATE TABLE camera_prompt_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
+        )""",
+    ),
 )
 
 
