@@ -1,4 +1,5 @@
 import secrets
+from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -29,6 +30,83 @@ def settings_app(tmp_path, bootstrap_password, monkeypatch):
     return create_app(WebSettings(tmp_path / "web", cookie_secure=False, allowed_origins=("http://testserver",)),
                       frontend_dir=tmp_path / "none", bootstrap_password=bootstrap_password,
                       generation_settings=GenerationSettings(), start_worker=False)
+
+
+def test_admin_spending(settings_app, bootstrap_password):
+    root = "/api/admin/spending"
+    with TestClient(settings_app) as admin:
+        headers = login(admin, "admin", bootstrap_password)
+        assert admin.get(root).json()["users"] == []
+        password = secrets.token_urlsafe(20)
+        for name in ("artist", "designer", "inactive"):
+            assert admin.post("/api/admin/users", headers=headers,
+                              json={"username": name, "password": password}).status_code == 201
+        users = {u["username"]: u["id"] for u in admin.get(root).json()["users"]}
+        midnight = int(datetime.fromisoformat("2027-01-01T00:00:00+08:00").timestamp())
+        with settings_app.state.assets.db.transaction() as conn:
+            for name, cost, delta in [("artist", 40, -1), ("artist", 65, 0), ("designer", 70, 0)]:
+                conn.execute("""INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+                    VALUES (?,'generation',?,1500,?)""", (users[name], -cost, midnight + delta))
+            conn.execute("""INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+                VALUES (?,'topup',5000,7000,?)""", (users["inactive"], midnight))
+        rows = admin.get(root).json()["users"]
+        assert [(r["username"], r["cents"]) for r in rows] == [("artist", 105), ("designer", 70), ("inactive", 0)]
+        path = root + "/" + users["artist"]
+        days = admin.get(path + "?end=2027-01-01").json()["days"]
+        assert [r["cents"] for r in days] == [0, 0, 0, 0, 0, 40, 65]
+        for month, length in [("2024-02", 29), ("2026-02", 28), ("2026-04", 30), ("2026-12", 31)]:
+            days = admin.get(path + "?month=" + month).json()["days"]
+            assert len(days) == length and days[0]["date"] == month + "-01"
+            assert days[-1]["date"] == f"{month}-{length}"
+        assert days[-1]["cents"] == 40
+        assert admin.get(path + "?month=2026-13").status_code == 422
+        assert admin.get(root + "?month=2027-01").json()["users"][0]["cents"] == 70
+        topups = "/api/admin/topups"
+        assert admin.get(topups).status_code == 422
+        assert [r["cents"] for r in admin.get(topups + "?month=2027-01").json()["users"]] == [5000, 0, 0]
+        assert not any(r["cents"] for r in admin.get(topups + "?month=2026-12").json()["users"])
+        monthly = topups + "/" + users["inactive"] + "?month=2027-01"
+        assert admin.get(topups + "/" + users["artist"] + "?month=2027-01").json()["entries"] == []
+        with settings_app.state.assets.db.transaction() as conn:
+            conn.executemany("""INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+                VALUES (?,'topup',100,7100,?)""",
+                [(users["inactive"], midnight + delta) for delta in [-1, *range(1, 51), 86400, 31 * 86400]])
+        page = admin.get(monthly).json()
+        assert page["more"] and len(page["entries"]) == 50
+        assert page["entries"][0]["day_cents"] == 100
+        assert page["entries"][1]["day_cents"] == 10000
+        last = admin.get(monthly + "&offset=50").json()
+        assert not last["more"] and len(last["entries"]) == 2
+        assert last["entries"][-1]["month_cents"] == 10100
+        assert last["entries"][-1]["day_cents"] == 10000
+        assert admin.get(path + "?days=90").status_code == 422
+        details = path + "/details?day=2026-12-31"
+        assert [r["cents"] for r in admin.get(details).json()["entries"]] == [40]
+        with TestClient(settings_app) as user:
+            login(user, "artist", password)
+            for url in (root, path, details, monthly, topups + "?month=2027-01", "/api/admin/credits/initial"):
+                assert user.get(url).status_code == 403
+
+
+def test_initial_credit_new_users_only(settings_app, bootstrap_password):
+    url = "/api/admin/credits/initial"
+    with TestClient(settings_app) as admin:
+        headers = login(admin, "admin", bootstrap_password)
+        assert admin.get(url).json()["initial_cny"] == "20.00"
+        for amount in ("-1", "1.234", "1000001"):
+            assert admin.patch(url, headers=headers, json={"amount_cny": amount}).status_code == 400
+        assert admin.patch(url, headers=ORIGIN, json={"amount_cny": "5"}).status_code == 403
+        ids = []
+        for amount in ("20.00", "12.50", "0.00"):
+            assert admin.patch(url, headers=headers, json={"amount_cny": amount}).json()["initial_cny"] == amount
+            ids.append(admin.post("/api/admin/users/auto", headers=headers).json()["user"]["id"])
+        for uid, expected in zip(ids, ("20.00", "12.50", "0.00")):
+            wallet = admin.get(f"/api/admin/users/{uid}/credits").json()
+            assert wallet["cny"] == expected
+            assert [(e["kind"], e["amount_cny"]) for e in wallet["entries"]] == [("initial", expected)]
+        with TestClient(settings_app) as user:
+            uh = login(user, "user001", "123123")
+            assert user.patch(url, headers=uh, json={"amount_cny": "9"}).status_code == 403
 
 
 def test_quota_rules_and_unknowns():

@@ -6,6 +6,7 @@ import { CreditPanel } from './CreditPanel'
 import { AdminServiceSettings, PreferenceForm } from './SettingsDialog'
 import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
+import { Spending } from './Spending'
 import { CameraPromptSettings } from './CameraPromptSettings'
 import './styles.css'
 
@@ -83,6 +84,7 @@ function PasswordForm({ session, onChange, onClose }: {
 }
 
 function UserAdmin({ session }: { session: Session }) {
+  const [initial, setInitial] = useState('')
   const [users, setUsers] = useState<User[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -97,6 +99,9 @@ function UserAdmin({ session }: { session: Session }) {
     const controller = new AbortController()
     apiRequest<{ users: User[] }>('/admin/users', { csrf, signal: controller.signal })
       .then(result => setUsers(result.users))
+      .catch(error => { if (!controller.signal.aborted) setError(message(error)) })
+    apiRequest<{ initial_cny: string }>('/admin/credits/initial', { csrf, signal: controller.signal })
+      .then(result => setInitial(result.initial_cny))
       .catch(error => { if (!controller.signal.aborted) setError(message(error)) })
     return () => controller.abort()
   }, [csrf])
@@ -151,8 +156,23 @@ function UserAdmin({ session }: { session: Session }) {
     <p className="muted">自动分配 user001 起的可用账号，初始密码为 123123。请提醒用户登录后修改密码。</p>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="success" role="status">{notice}</p>}
+    <form className="create-form" onSubmit={event => {
+      event.preventDefault()
+      const amount = field(new FormData(event.currentTarget), 'initial')
+      void run(async () => {
+        const saved = await apiRequest<{ initial_cny: string }>('/admin/credits/initial', {
+          method: 'PATCH', csrf, body: { amount_cny: amount },
+        })
+        setInitial(saved.initial_cny)
+      }, '初始额度已保存，仅对新建用户生效。')
+    }}>
+      <label>新用户初始额度（元）<input key={initial} type="number" name="initial" min="0" max="1000000"
+        step="0.01" required defaultValue={initial} disabled={busy || !initial} /></label>
+      <button className="secondary" disabled={busy || !initial}>保存初始额度</button>
+    </form>
     <form onSubmit={create} className="create-form">
       <button disabled={busy}>自动创建用户</button>
+      {initial && <span className="muted">当前初始额度 ¥{initial}，已有账号不受影响。</span>}
     </form>
     <div className="user-list">
       {users.map(user => <div className="user-row" key={user.id}>
@@ -194,7 +214,7 @@ function UserAdmin({ session }: { session: Session }) {
 }
 
 const adminSections = {
-  users: '用户管理', provider: '服务配置', billing: '计费设置',
+  users: '用户管理', spending: '用户用量统计', topups: '用户充值统计', provider: '服务配置', billing: '计费设置',
   promptStyles: '生成风格库', presetStyles: '转换风格库',
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
@@ -224,6 +244,7 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
           section === 'password' ? <PasswordForm session={session} onChange={onChange} /> :
           <section className="card" aria-label={adminSections[section]}>
             <h2>{adminSections[section]}</h2>
+            {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} />}
             {(section === 'provider' || section === 'billing') &&
               <AdminServiceSettings key={section} session={session} section={section} />}
             {section === 'preferences' &&

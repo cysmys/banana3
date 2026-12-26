@@ -1,6 +1,8 @@
 """Authenticated preferences and administrator-only provider configuration."""
 
+from datetime import date
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Query
@@ -105,6 +107,49 @@ def check_provider(request: Request, actor: SessionUser = Depends(admin_mutation
 @router.get("/quota")
 def quota(request: Request, refresh: bool = False, actor: SessionUser = Depends(current_session)):
     return credits.wallet(request.app.state.assets.db, actor.user_id)
+
+
+@router.get("/admin/credits/initial")
+def get_initial(request: Request, actor: SessionUser = Depends(admin_session)):
+    with request.app.state.assets.db.connection() as conn:
+        value = conn.execute("SELECT initial_cents FROM credit_settings WHERE id=1").fetchone()[0]
+    return {"initial_cny": credits.money(value)}
+
+
+@router.patch("/admin/credits/initial")
+def save_initial(body: CreditAmount, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    value = 0 if body.amount_cny == 0 else credits.cents(body.amount_cny)
+    with request.app.state.assets.db.transaction() as conn:
+        conn.execute("UPDATE credit_settings SET initial_cents=? WHERE id=1", (value,))
+    return {"initial_cny": credits.money(value)}
+
+
+@router.get("/admin/topups")
+def topups(request: Request, month: str, actor: SessionUser = Depends(admin_session)):
+    return credits.spending_ranking(request.app.state.assets.db, month, topups=True)
+
+
+@router.get("/admin/topups/{user_id}")
+def topup_details(request: Request, user_id: str, month: str, offset: int = Query(0, ge=0),
+                  actor: SessionUser = Depends(admin_session)):
+    return credits.topup_details(request.app.state.assets.db, user_id, month, offset)
+
+
+@router.get("/admin/spending")
+def spending(request: Request, month: str | None = None, actor: SessionUser = Depends(admin_session)):
+    return credits.spending_ranking(request.app.state.assets.db, month)
+
+
+@router.get("/admin/spending/{user_id}")
+def spending_period(request: Request, user_id: str, month: str | None = None, days: Literal["7"] = "7",
+                    end: date | None = None, actor: SessionUser = Depends(admin_session)):
+    return credits.spending_period(request.app.state.assets.db, user_id, month, end)
+
+
+@router.get("/admin/spending/{user_id}/details")
+def spending_details(request: Request, user_id: str, day: date, offset: int = Query(0, ge=0),
+                     actor: SessionUser = Depends(admin_session)):
+    return credits.spending_details(request.app.state.assets.db, user_id, day, offset)
 
 
 @router.get("/admin/credits/price")

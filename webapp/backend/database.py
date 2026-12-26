@@ -157,6 +157,17 @@ MIGRATIONS = (
             id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
         )""",
     ),
+    (
+        """ALTER TABLE credit_settings ADD COLUMN initial_cents INTEGER NOT NULL DEFAULT 2000
+            CHECK(initial_cents BETWEEN 0 AND 100000000)""",
+        "DROP TRIGGER new_user_credit",
+        """CREATE TRIGGER new_user_credit AFTER INSERT ON users BEGIN
+            INSERT INTO credit_wallets(user_id,balance_cents)
+            SELECT NEW.id,initial_cents FROM credit_settings WHERE id=1;
+            INSERT INTO credit_ledger(user_id,kind,amount_cents,balance_cents,created_at)
+            SELECT NEW.id,'initial',initial_cents,initial_cents,NEW.created_at FROM credit_settings WHERE id=1;
+        END""",
+    ),
 )
 
 

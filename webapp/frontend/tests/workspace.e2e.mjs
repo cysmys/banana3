@@ -23,6 +23,7 @@ const imageRequests = new Map()
 const submittedBodies = []
 const usageRanges = []
 let threshold = '20.00'
+let initialCredit = '20.00'
 let cameraTemplate = '向{direction}调整{angle}度。'
 let layoutTemplate = '测试布局'
 let previewBody
@@ -63,6 +64,28 @@ const api = httpServer(async (req, res) => {
     return json(res, req.method === 'POST' ? 201 : 200, { style })
   }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === '/api/admin/credits/initial') {
+    if (req.method === 'PATCH') initialCredit = Number(JSON.parse(body).amount_cny).toFixed(2)
+    return json(res, 200, { initial_cny: initialCredit })
+  }
+  if (path === '/api/admin/topups') return json(res, 200, { users: [
+    { ...user, cents: url.searchParams.get('month') === '2024-02' ? 5300 : 0 }] })
+  if (path === `/api/admin/topups/${user.id}`) return json(res, 200, {
+    entries: url.searchParams.get('month') === '2024-02' ? [3000, 2300].map((cents, i) => ({
+      id: i, created_at: Date.parse('2024-02-29T00:15:00+08:00') / 1000 - i * 60, cents,
+      day_cents: 5300, month_cents: 5300, balance_cents: 7300 - i * 3000, actor: 'admin' })) : [], more: false })
+  if (path === '/api/admin/spending') return json(res, 200, { users: [
+    { ...user, cents: 80, admin_note: '测试用户' }, { id: 'other', username: 'user002', cents: 0 }] })
+  if (path === `/api/admin/spending/${user.id}`) {
+    const month = url.searchParams.get('month')
+    const first = Date.parse((month || '2026-12') + '-01T00:00:00Z')
+    const days = month ? new Date(Date.UTC(new Date(first).getUTCFullYear(), new Date(first).getUTCMonth()+1, 0)).getUTCDate() : 7
+    return json(res, 200, { days: Array.from({ length: days }, (_, i) => ({
+      date: new Date(first + i * 86400000).toISOString().slice(0, 10), cents: i === days - 1 ? 80 : 0 })) })
+  }
+  if (path === `/api/admin/spending/${user.id}/details`) return json(res, 200, {
+    entries: url.searchParams.get('day') === '2024-02-29' ? [
+      { id: 1, created_at: 1798617600, mode: 'image_to_image', duration_seconds: 15, cents: 80, balance_cents: 1920 }] : [], more: false })
   if (path === '/api/admin/layout-prompt') {
     if (req.method === 'PATCH') layoutTemplate = JSON.parse(body).template
     return json(res, 200, { template: layoutTemplate })
@@ -186,6 +209,33 @@ try {
   await adminPage.getByLabel('密码').fill('test-only-password')
   await adminPage.getByRole('button', { name: '登录', exact: true }).click()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByLabel('新用户初始额度（元）').fill('12.50')
+  await adminPage.getByRole('button', { name: '保存初始额度' }).click()
+  await adminPage.getByText(/当前初始额度 ¥12.50/).waitFor()
+  await adminPage.getByRole('button', { name: '用户充值统计' }).click()
+  await adminPage.getByLabel('查询月份').fill('2024-02')
+  await adminPage.getByText('充值合计 ¥53.00').waitFor()
+  await adminPage.locator('.spend-row').click()
+  await adminPage.getByText('2024-02-29 · 当日合计 ¥53.00').waitFor()
+  await adminPage.getByText('¥23.00', { exact: true }).waitFor()
+  assert.equal(await adminPage.locator('.topup-date').count(), 1)
+  await adminPage.getByText('返回用户排行', { exact: false }).click()
+  assert.equal(await adminPage.getByLabel('查询月份').inputValue(), '2024-02')
+  assert.equal(await adminPage.getByRole('button', { name: '一周' }).count(), 0)
+  await adminPage.getByRole('button', { name: '用户用量统计' }).click()
+  await adminPage.locator('.spend-row').first().click()
+  await adminPage.locator('.spend-day').last().waitFor()
+  assert.equal(await adminPage.locator('.spend-day').count(), 7)
+  await adminPage.getByRole('button', { name: '一个月' }).click()
+  await adminPage.getByLabel('查询月份').fill('2024-02')
+  await adminPage.getByRole('button', { name: '2024-02-29 ¥0.80' }).click()
+  await adminPage.getByText('¥19.20', { exact: true }).waitFor()
+  assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  assert.equal(await adminPage.locator('.spend-day').count(), 29)
+  await adminPage.locator('.spend-day').first().click()
+  await adminPage.getByText('当天无扣费记录').waitFor()
+  await adminPage.getByText('返回用户排行', { exact: false }).click()
+  await adminPage.locator('.spend-row').last().waitFor()
   await adminPage.getByRole('button', { name: '立体布局提示词' }).click()
   await adminPage.getByRole('textbox', { name: '立体布局提示词' }).fill('保留柜体')
   await adminPage.getByRole('button', { name: '保存立体布局提示词' }).click()
