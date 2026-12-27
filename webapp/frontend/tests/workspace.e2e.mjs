@@ -51,6 +51,12 @@ const api = httpServer(async (req, res) => {
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
   if (!role) return json(res, 401, { error: { code: 'unauthenticated' } })
   if (path === '/api/auth/session') return json(res, 200, { user: role === 'admin' ? admin : user, csrf_token: 'mock-csrf' })
+  if (path === '/api/auth/guide/box') {
+    assert.equal(role, 'user')
+    assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
+    user.box_lesson_done = true
+    return json(res, 200, { ok: true })
+  }
   if (path === '/api/auth/guide/inpaint') {
     assert.equal(role, 'user')
     assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
@@ -630,7 +636,7 @@ try {
   {
     const before = [submitted, assets.size, await page.locator('.annotation-layer').innerHTML()]
     await help.click()
-    await page.getByRole('button', { name: /空间标注.*开始练习/ }).click()
+    await page.getByRole('button', { name: /^空间标注.*开始练习/ }).click()
     const lesson = page.locator('.lesson-room')
     const press = name => lesson.getByRole('button', { name, exact: true }).click({ timeout: 5000 })
     await press('开始练习')
@@ -759,6 +765,76 @@ try {
     assert.equal(user.annotation_lesson, 3)
     await lightDone.getByRole('button', { name: '继续学习其他教学' }).click()
     await page.getByRole('button', { name: /局部修改.*已完成/ }).waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: /立方体摆放与空间标注.*开始练习/ }).click()
+    const suite = lesson.locator('.canvas-image')
+    await suite.evaluate(img => img.decode())
+    await press('立方体摆放')
+    const photoArea = await lesson.locator('.room-photo').boundingBox({timeout:4000})
+    const pull = async (a,b) => {
+      await page.mouse.move(...a)
+      await page.mouse.down()
+      await page.mouse.move(...b,{steps:8})
+      await page.mouse.up()
+    }
+    const confirmRoom = lesson.getByRole('button',{name:'确认透视校准'})
+    for (let i=0; i<6; i++) {
+      assert.ok(await confirmRoom.isDisabled())
+      const handle = await lesson.locator('[data-corner="'+i+'"]').boundingBox()
+      const target = await lesson.locator('.room-photo .box-goal').boundingBox()
+      assert.ok(target.x > photoArea.x)
+      await pull([handle.x+handle.width/2, handle.y+handle.height/2], [target.x+target.width/2,target.y+target.height/2])
+    }
+    await press('确认透视校准')
+    const suiteRect = await suite.boundingBox()
+    const pt = (x,y) => [suiteRect.x+x*suiteRect.width,suiteRect.y+y*suiteRect.height]
+    await page.mouse.click(...pt(.44,.86))
+    await lesson.getByRole('slider',{name:'宽度'}).waitFor({timeout:3500})
+    assert.ok(await lesson.getByRole('button',{name:'确认尺寸'}).isDisabled())
+    for (const [label,value] of [['宽度',11],['高度',100],['进深',80]]) {
+      const slider = lesson.getByRole('slider',{name:label})
+      const current = lesson.locator('.suite-current')
+      assert.equal(await current.locator('input').getAttribute('aria-label'),label)
+      const track = await current.locator('.suite-track').boundingBox()
+      const marker = await current.locator('i').boundingBox()
+      const tip = await lesson.locator('.suite-direction').boundingBox()
+      const y = track.y+track.height/2
+      assert.ok(tip.x+tip.width < track.x && Math.abs(tip.y+tip.height/2-y)<3)
+      const x = track.x+track.width*(Number(await slider.inputValue())-1)/99
+      await pull([x,y],[marker.x+marker.width/2,y])
+      assert.equal(Number(await slider.inputValue()),value)
+    }
+    assert.equal(await lesson.locator('.suite-done').count(),4)
+    await press('确认尺寸')
+    await pull(pt(.44,.52),pt(.673,.51))
+    const promptExample = async (label, text, saveButton) => {
+      await press('填入示例')
+      assert.equal(await lesson.getByLabel(label).inputValue(),text)
+      await press(saveButton)
+    }
+    await press('左侧面')
+    await promptExample('面提示词','衣柜的背面','保存此面')
+    await press('正面')
+    await promptExample('面提示词','铝合金玻璃门，内部是带灯带层板','保存此面')
+    await press('空间标注')
+    await press('矩形')
+    await pull(pt(.20,.202),pt(.597,.789))
+    await promptExample('物品要求','卧室背景墙','保存标注')
+    await press('多边形')
+    for(const p of [[.837,.304],[.924,.232],[.926,.926],[.841,.843],[.837,.304]]) await page.mouse.click(...pt(...p))
+    await promptExample('物品要求','铝合金磨砂玻璃门','保存标注')
+    await press('矩形')
+    await pull(pt(.76,.196),pt(.789,.797))
+    await promptExample('物品要求','转角衣柜延伸','保存标注')
+    assert.equal(await lesson.locator('[data-face]').count(),2)
+    await press('填入示例')
+    await press('选择生成风格')
+    await lesson.getByRole('button',{name:/现代简约/}).click()
+    await press('开始渲染')
+    const boxDone = page.getByRole('dialog',{name:'立方体摆放与空间标注教学结束'})
+    await boxDone.getByAltText('卧室转角衣柜成品效果图').evaluate(img=>img.decode())
+    await boxDone.getByText(/学习进度已保存/).waitFor({timeout:4000})
+    assert.equal(user.box_lesson_done,true)
+    await boxDone.getByRole('button',{name:'继续学习其他教学'}).click()
     await page.getByRole('button', { name: '关闭帮助中心' }).click()
     await lesson.waitFor({ state: 'detached', timeout: 5000 })
     assert.deepEqual([submitted, assets.size, await page.locator('.annotation-layer').innerHTML()], before)

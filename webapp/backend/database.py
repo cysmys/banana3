@@ -186,6 +186,9 @@ MIGRATIONS = (
     (
         "ALTER TABLE users ADD COLUMN inpaint_lesson_done INTEGER NOT NULL DEFAULT 0 CHECK(inpaint_lesson_done IN (0,1))",
     ),
+    (
+        "ALTER TABLE users ADD COLUMN box_lesson_done INTEGER NOT NULL DEFAULT 0 CHECK(box_lesson_done IN (0,1))",
+    ),
 )
 
 

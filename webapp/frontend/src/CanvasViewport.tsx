@@ -18,6 +18,8 @@ export interface EditorHandle {
 }
 interface Props {
   practice?: {
+    room?: Room
+    acceptFloor?: (p: Point) => boolean
     image: string
     alt?: string
     onStroke?: (mask: HTMLCanvasElement) => void
@@ -55,7 +57,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   const [side, setSide] = useState<Side>('正面')
   const [calibrating, setCalibrating] = useState(false)
   const [confirmedRoom, setConfirmedRoom] = useState<Room>()
-  const room = (annotations.find(item => item.shape === 'box') as Box | undefined)?.room ?? confirmedRoom
+  const room = (annotations.find(item => item.shape === 'box') as Box | undefined)?.room ?? practice?.room ?? confirmedRoom
   function confirmRoom(value: Room) {
     setConfirmedRoom(value)
     setCalibrating(false)
@@ -244,14 +246,14 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       }
       return
     }
-    if (practice && inside) {
+    if (practice && tool === 'annotate' && inside) {
       if (shape === 'polygon') {
         if (practice.acceptPoint(p, 0, view.scale)) updatePolygon([p])
       } else capture(event, { id, kind: 'draw', start: bounded(p) })
       return
     }
     const current = annotations[selected]
-    if (current) {
+    if (current && !practice) {
       const handles = current.shape === 'box' ? boxHandles(current as Box, asset.width, asset.height) :
         current.shape === 'polygon' ? current.points : corners(current)
       const handle = handles.findIndex(near)
@@ -274,6 +276,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       setSelected(hit)
       capture(event, { id, kind: 'annotation', index: hit, start: p, original: annotations[hit], handle: -1 }); return
     }
+    if (practice && tool === 'box' && (annotations.length || !practice.acceptFloor?.(p))) return
     setSelected(-1)
     if (tool === 'box' && inside && room) {
       const [x,z] = calibration(room)!.floor(p)
@@ -406,7 +409,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
                 fill={selected === index && side === face.side ? '#f6d589' : `rgb(${face.shade} ${face.shade} ${face.shade})`}
                 stroke={selected === index ? '#e3a723' : '#494e55'} strokeWidth={1.5 / view.scale} />))}
           </svg>
-          {selectedBox && boxHandles(selectedBox, sx, sy).map(([x, y], i) =>
+          {!practice && selectedBox && boxHandles(selectedBox, sx, sy).map(([x, y], i) =>
             <g key={i} data-box-handle={i} transform={`translate(${x*sx} ${y*sy}) scale(${1/view.scale})`}>
               <circle r="10" fill="#f5c451" stroke="#151921" />
               <text textAnchor="middle" y="5" fill="#151921" fontSize="15">{i ? '↻' : '↗'}</text>
@@ -448,12 +451,12 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
         <p>打开图片或拖入图片开始编辑</p><button className="secondary" onClick={onOpen}>打开图片</button></div>}
     </div>
     {asset && <button className="zoom-pill" onClick={fit} title="适应画布">{Math.round(view.scale * 100)}% · 适应</button>}
-    {asset && tool === 'box' && !selectedBox && <div className="tool-options">
+    {!practice && asset && tool === 'box' && !selectedBox && <div className="tool-options">
       <button className="secondary" onClick={() => setCalibrating(true)}>{room ? '重新校准透视' : '校准透视'}</button>
       {room && <small>点击地面添加，拖动柜体移动</small>}
     </div>}
     {asset && calibrating && <RoomCalibration asset={asset} previous={room} confirm={confirmRoom} cancel={() => setCalibrating(false)} />}
-    {selectedBox && <BoxPanel key={selected} box={selectedBox} index={selected} side={side} select={setSide}
+    {!practice && selectedBox && <BoxPanel key={selected} box={selectedBox} index={selected} side={side} select={setSide}
       width={sx} height={sy} change={updateBox} remove={deleteSelected} close={() => setSelected(-1)}
       upload={file => {
         const instance = editor.current

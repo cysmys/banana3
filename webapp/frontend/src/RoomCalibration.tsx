@@ -5,10 +5,12 @@ import { assetUrl, retryLocalImage, type Asset } from './workspaceApi'
 
 const names = ['后墙左上', '后墙右上', '后墙右下', '后墙左下', '左侧墙地交线', '右侧墙地交线']
 
-export function RoomCalibration({ asset, previous, confirm, cancel }: {
+export function RoomCalibration({ asset, previous, confirm, cancel, lesson }: {
+  lesson?: { image: string; target: Room; start: Room }
   asset: Asset; previous?: Room; confirm: (room: Room) => void; cancel: () => void
 }) {
-  const [room, setRoom] = useState<Room>(previous ?? initialRoom)
+  const [room, setRoom] = useState<Room>(previous ?? lesson?.start ?? initialRoom)
+  const nextPoint = lesson ? room.findIndex((p,i) => p !== lesson.target[i]) : -1
   const drag = useRef<number | null>(null)
   const [a,b,c,d] = room
   const camera = calibration(room)
@@ -22,15 +24,19 @@ export function RoomCalibration({ asset, previous, confirm, cancel }: {
     const rect = event.currentTarget.getBoundingClientRect()
     const next = room.slice() as Room
     next[i] = [clamp((event.clientX-rect.left)/rect.width), clamp((event.clientY-rect.top)/rect.height)]
+    const goal = lesson?.target[i]
+    if (goal && Math.hypot((next[i][0]-goal[0])*rect.width, (next[i][1]-goal[1])*rect.height) < 22) next[i] = goal
     setRoom(next)
   }
   return <div className="records-backdrop">
     <section role="dialog" aria-modal="true" aria-label="房间透视校准" className="room-dialog">
       <header><strong>房间透视校准</strong><button className="secondary" onClick={cancel}>取消</button></header>
-      <p>拖动 1–4 对齐后墙四角，再将 5、6 分别放在左右墙面与地面的交线上。检查网格是否沿着房间向前延伸。</p>
+      {lesson ? <p className="calibration-tip">{nextPoint < 0 ? '六个点已对齐。检查地面网格，再点击「确认透视校准」。' :
+        `拖动第 ${nextPoint+1} 点到闪动的圆圈 · ${names[nextPoint]}（${room.filter((p,i) => p === lesson.target[i]).length}/6）`}</p> :
+        <p>拖动 1–4 对齐后墙四角，再将 5、6 分别放在左右墙面与地面的交线上。检查网格是否沿着房间向前延伸。</p>}
       <div className="room-photo" style={{ aspectRatio: asset.width / asset.height,
         width: `min(100%, ${64 * asset.width / asset.height}dvh)` }}>
-        <img alt="待校准原图" src={assetUrl(asset.id)} onError={retryLocalImage} draggable={false} />
+        <img alt="待校准原图" src={lesson?.image ?? assetUrl(asset.id)} onError={lesson ? undefined : retryLocalImage} draggable={false} />
         <svg viewBox={`0 0 ${width} ${height}`} onPointerMove={move}
           onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}>
           <g stroke="#ffd067" strokeWidth="2" fillOpacity=".20">
@@ -52,6 +58,10 @@ export function RoomCalibration({ asset, previous, confirm, cancel }: {
             <text x={(a[0]+b[0])*500} y={(a[1]+b[1])*height/2+28}>后墙</text>
             <text x={(c[0]+d[0])*500} y={(c[1]+d[1])*height/2+28}>地面</text>
           </g>
+          {lesson && nextPoint >= 0 && <g pointerEvents="none">
+            <polyline points={coords(room[nextPoint],lesson.target[nextPoint])} className="lesson-path" />
+            <circle className="box-goal" cx={lesson.target[nextPoint][0]*width} cy={lesson.target[nextPoint][1]*height} r="20" />
+          </g>}
           {room.map(([x,y],i) => <g key={i} transform={`translate(${x*width} ${y*height})`}
             data-corner={i} style={{ cursor: 'grab' }} onPointerDown={event => {
               event.preventDefault()
@@ -59,14 +69,14 @@ export function RoomCalibration({ asset, previous, confirm, cancel }: {
               event.currentTarget.setPointerCapture(event.pointerId)
             }}>
             <title>{names[i]}</title>
-            <circle r="15" fill={i < 4 ? '#ffd067' : '#48ebc6'} stroke="#151921" strokeWidth="2"/>
+            <circle r="15" fill={lesson ? room[i] === lesson.target[i] ? '#48ebc6' : '#ffd067' : i < 4 ? '#ffd067' : '#48ebc6'} stroke="#151921" strokeWidth="2"/>
             <text textAnchor="middle" y="5" fontSize="15" fontWeight="bold">{i+1}</text>
           </g>)}
         </svg>
       </div>
       {!camera && <p role="alert" className="error">请按顺时针标出后墙四角，将 5、6 向两侧下方拉开，让交线延长后汇聚在后墙内。</p>}
-      <footer><button className="secondary" onClick={() => setRoom(initialRoom)}>重置校准点</button>
-        <button disabled={!camera} onClick={() => confirm(room)}>确认透视校准</button></footer>
+      <footer><button className="secondary" onClick={() => setRoom(lesson?.start ?? initialRoom)}>重置校准点</button>
+        <button disabled={!camera || nextPoint >= 0} onClick={() => confirm(room)}>确认透视校准</button></footer>
     </section>
   </div>
 }

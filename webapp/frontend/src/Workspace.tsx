@@ -123,6 +123,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [helpOpen, setHelpOpen] = useState(false)
   const [lesson, setLesson] = useState(session.user.annotation_lesson ?? 0)
   const [inpaintDone, setInpaintDone] = useState(!!session.user.inpaint_lesson_done)
+  const [boxDone, setBoxDone] = useState(!!session.user.box_lesson_done)
   const [introDone, setIntroDone] = useState(session.user.guide_status === 'completed')
   const [railCollapsed, setCollapsed] = useState(false)
   const collapsed = railCollapsed && guide !== 4
@@ -708,6 +709,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {helpOpen && <LessonHub introDone={introDone} toolbar={toolbar} checkpoint={lesson}
+      boxDone={boxDone} finishBox={async () => {
+        if (boxDone) return
+        await apiRequest('/auth/guide/box', { method: 'POST', csrf })
+        setBoxDone(true)
+      }}
       inpaintDone={inpaintDone} finishInpaint={async () => {
         if (inpaintDone) return
         await apiRequest('/auth/guide/inpaint', { method: 'POST', csrf })

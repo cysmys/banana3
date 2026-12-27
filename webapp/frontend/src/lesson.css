@@ -11,6 +11,42 @@
 .lesson-link small { display: block; color: #b4c1d0; margin-top: 5px; }
 .lesson-link b, .lesson-body aside small { color: var(--accent); font-size: 12px; white-space: nowrap; }
 .lesson-link + .lesson-link { margin-top: 10px; }
+.lesson-dialog .room-dialog header { padding: 0; border: 0; }
+.lesson-dialog .calibration-tip { color: var(--accent); font-size: 16px; font-weight: 600; }
+.box-goal { stroke: #ffce51; fill: #ffce5130; stroke-width: 3; vector-effect: non-scaling-stroke;
+  animation: box-pulse 1s ease-in-out infinite alternate; filter: drop-shadow(0 1px 2px #422700); }
+@keyframes box-pulse { to { fill: #ffce5185; stroke: #fff6d2; } }
+.box-caption { fill: #fff2b3; stroke: #221a0c; stroke-width: .2em; paint-order: stroke; text-anchor: middle; font-weight: 700; }
+.suite-slider span { display: flex; justify-content: space-between; font-size: 14px; }
+.suite-slider b { color: var(--accent); }
+.lesson-body .suite-slider { padding: 6px 9px; margin-inline: -10px; border: 1px solid transparent; border-radius: 10px; gap: 2px; }
+.suite-slider.suite-current { border-color: var(--accent); background: #f5c45110; animation: suite-glow 1.5s ease-in-out infinite; }
+.suite-done b { color: #72e7bc; }
+.suite-track { position: relative; height: 38px; margin-inline: 10px; }
+.suite-track input {
+  position: absolute; inset: 0 auto auto -10px; width: calc(100% + 20px); height: 100%;
+  appearance: none; margin: 0; padding: 0; border: 0; background: transparent; cursor: ew-resize;
+}
+.suite-track input::-webkit-slider-runnable-track { height: 6px; background: #526073; border-radius: 4px; }
+.suite-track input::-moz-range-track { height: 6px; background: #526073; border-radius: 4px; }
+.suite-track input::-webkit-slider-thumb {
+  appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; background: var(--accent);
+}
+.suite-track input::-moz-range-thumb { width: 20px; height: 20px; border: none; border-radius: 50%; background: var(--accent); }
+.suite-current input::-webkit-slider-thumb { animation: suite-glow 1.5s ease-in-out infinite; }
+.suite-current input::-moz-range-thumb { animation: suite-glow 1.5s ease-in-out infinite; }
+@keyframes suite-glow { 50% { box-shadow: 0 0 0 4px #ffc74738, 0 0 14px #ffc74788; } }
+.suite-track i {
+  position: absolute; top: 0; transform: translateX(-50%); pointer-events: none; width: 14px; height: 9px;
+  background: var(--accent); clip-path: polygon(0 0,100% 0,50% 100%);
+}
+.suite-done:not(.suite-current) .suite-track i { background: #72e7bc; }
+.lesson-arrow.suite-direction { right: 12px; transform: translateY(-50%); --point-x: 8px; --point-y: 0px; z-index: 6; }
+.suite-direction::after { content: ' →'; }
+.suite-lesson .box-faces button { padding: 8px 2px; font-size: 14px; }
+.suite-lesson .lesson-result { z-index: 5; }
+.suite-lesson .lesson-target > polygon { fill: #ffcf5a40; }
+.suite-lesson .lesson-target > rect, .suite-lesson .lesson-target > polygon { filter: drop-shadow(0 1px 1px #2a1f0d); }
 .light-lesson figure { margin: 0; text-align: center; }
 .light-lesson figcaption { color: var(--muted); font-size: 13px; margin-top: 7px; }
 .light-example { position: relative; aspect-ratio: 2.4; overflow: hidden; border-radius: 10px; }
@@ -110,6 +146,8 @@
 @keyframes pointer-demo { 0%,15% { transform: translate(0,0); } 75%,100% { transform: translate(680.4px,623.7px); } }
 .lesson-view:has(.canvas-stage:active) .lesson-demo { visibility: hidden; }
 @media (max-width: 760px) {
+  .lesson-arrow.suite-direction { top: auto !important; bottom: 12px; right: 50%; transform: translateX(50%); --point-x: 0px; --point-y: 5px; }
+  .suite-direction::after { content: ' ↓'; }
   .lesson-room header { padding: 8px; gap: 6px; }
   .lesson-body { grid-template-columns: 1fr; grid-template-rows: 54% 46%; }
   .lesson-body > aside { padding: 14px; gap: 9px; }
@@ -128,7 +166,10 @@
   .lesson-view.with-console { overflow: auto; grid-template-rows: minmax(110px,1fr) auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .light-target circle { animation: none; }
+  .suite-slider.suite-current { animation: none; }
+  .suite-current input::-webkit-slider-thumb { animation: none; }
+  .suite-current input::-moz-range-thumb { animation: none; }
+  .light-target circle, .box-goal { animation: none; }
   .lesson-arrow, .lesson-style-tip, .lesson-prompt-tip, .lesson-complete[open],
   .lesson-dialog button, .lesson-dialog textarea, .lesson-target .lesson-beacon, .lesson-path, .demo-area, .demo-pointer { animation: none !important; }
 }

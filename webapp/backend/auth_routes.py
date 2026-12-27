@@ -119,7 +119,13 @@ def annotation_lesson(body: AnnotationLesson, actor: SessionUser = Depends(mutat
 
 @router.post("/auth/guide/inpaint")
 def finish_inpaint_lesson(actor: SessionUser = Depends(mutation_session), auth: AuthService = Depends(service)):
-    auth.finish_inpaint_lesson(actor)
+    auth.finish_practice(actor, "inpaint")
+    return {"ok": True}
+
+
+@router.post("/auth/guide/box")
+def finish_box_lesson(actor: SessionUser = Depends(mutation_session), auth: AuthService = Depends(service)):
+    auth.finish_practice(actor, "box")
     return {"ok": True}
 
 
