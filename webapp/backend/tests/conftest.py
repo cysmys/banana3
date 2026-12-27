@@ -2,6 +2,7 @@ import secrets
 
 import pytest
 from argon2 import PasswordHasher
+from cryptography.fernet import Fernet
 
 from webapp.backend.main import create_app
 from webapp.backend.settings import WebSettings
@@ -20,7 +21,8 @@ def fast_test_hash(monkeypatch):
 
 
 @pytest.fixture
-def auth_app(tmp_path, bootstrap_password):
+def auth_app(tmp_path, bootstrap_password, monkeypatch):
+    monkeypatch.setenv("NB_WEB_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
     settings = WebSettings(tmp_path / "web-data", cookie_secure=False,
                            allowed_origins=("http://testserver",))
     return create_app(settings, frontend_dir=tmp_path / "no-build", bootstrap_password=bootstrap_password)

@@ -35,7 +35,6 @@ button.secondary { background: #202730; color: #d6e0ea; border-color: #394452; }
 .user-row { padding: 14px 0; border-top: 1px solid #303741; }
 .credit-dialog { width: min(460px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; padding: 22px; border: 1px solid #394452; border-radius: 14px; background: #171c22; color: #e9eef5; }
 .credit-dialog::backdrop { background: #0008; }
-.credit-entries { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
 
 .admin-shell { min-height: 100dvh; background: #0e1218; }
 .admin-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px max(16px, calc((100% - 1160px) / 2)); background: #171c22; border-bottom: 1px solid #303741; }

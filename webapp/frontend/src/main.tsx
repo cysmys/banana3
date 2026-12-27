@@ -52,6 +52,7 @@ function Login({ onLogin }: { onLogin: (session: Session) => void }) {
 function PasswordForm({ session, onChange, onClose }: {
   session: Session; onChange: (session: Session) => void; onClose?: () => void
 }) {
+  const minimum = session.user.role === 'admin' ? 12 : 8
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -74,8 +75,8 @@ function PasswordForm({ session, onChange, onClose }: {
     <h2>修改密码</h2>
     <form onSubmit={submit}>
       <label>当前密码<input name="current" type="password" autoComplete="current-password" required maxLength={128} /></label>
-      <label>新密码<input name="new" type="password" autoComplete="new-password" required minLength={12} maxLength={128} /></label>
-      <label>确认新密码<input name="confirm" type="password" autoComplete="new-password" required minLength={12} maxLength={128} /></label>
+      <label>新密码<input name="new" type="password" placeholder={`至少 ${minimum} 位`} autoComplete="new-password" required minLength={minimum} maxLength={128} /></label>
+      <label>确认新密码<input name="confirm" type="password" autoComplete="new-password" required minLength={minimum} maxLength={128} /></label>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="success" role="status">{notice}</p>}
       <div className="actions"><button disabled={busy}>保存密码</button>{onClose && <button type="button" className="secondary" onClick={onClose}>取消</button>}</div>
@@ -89,10 +90,9 @@ function UserAdmin({ session }: { session: Session }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
-  const [resetId, setResetId] = useState<string | null>(null)
   const [keyId, setKeyId] = useState<string | null>(null)
   const [noteId, setNoteId] = useState<string | null>(null)
-  const [creditDialog, setCreditDialog] = useState<{ id: string; mode: 'topup' | 'history' } | null>(null)
+  const [creditDialog, setCreditDialog] = useState<string | null>(null)
   const csrf = session.csrf_token
 
   useEffect(() => {
@@ -119,7 +119,7 @@ function UserAdmin({ session }: { session: Session }) {
     event.preventDefault()
     void run(async () => {
       await apiRequest('/admin/users/auto', { method: 'POST', csrf })
-    }, '账号已创建。')
+    }, '账号已创建，点击该用户的「复制密码」即可获取初始密码。')
   }
   function saveKey(event: FormEvent<HTMLFormElement>, id: string) {
     event.preventDefault()
@@ -135,13 +135,29 @@ function UserAdmin({ session }: { session: Session }) {
       await apiRequest(`/admin/users/${user.id}`, { method: 'PATCH', csrf, body: { enabled: !user.enabled } })
     }, user.enabled ? '账号已禁用。' : '账号已启用。')
   }
-  function reset(event: FormEvent<HTMLFormElement>, id: string) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
+  function reset(user: User) {
+    if (!window.confirm(`确定为 ${user.username} 生成新的 8 位随机密码？旧密码和登录会话将立即失效。`)) return
     void run(async () => {
-      await apiRequest(`/admin/users/${id}/password`, { method: 'POST', csrf, body: { password: field(data, 'password') } })
-      setResetId(null)
-    }, '密码已重置，原登录会话已失效。')
+      await apiRequest(`/admin/users/${user.id}/password`, { method: 'POST', csrf })
+    }, `${user.username} 密码已重置，请点击「复制密码」。`)
+  }
+  async function copyPassword(user: User) {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const read = () => apiRequest<{ password: string }>(`/admin/users/${user.id}/copy-password`,
+        { method: 'POST', csrf }).then(data => data.password)
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        const text = read().then(password => new Blob([password], { type: 'text/plain' }))
+        await Promise.all([text, navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })])])
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(await read())
+      } else {
+        throw new Error('当前浏览器无法复制密码，请使用 HTTPS 或本机地址访问。')
+      }
+      setNotice(`${user.username} 的密码已复制。`)
+    } catch (e) {
+      setError(e instanceof DOMException ? '复制失败，请允许浏览器访问剪贴板。' : message(e))
+    } finally { setBusy(false) }
   }
   function saveNote(event: FormEvent<HTMLFormElement>, id: string) {
     event.preventDefault()
@@ -153,7 +169,7 @@ function UserAdmin({ session }: { session: Session }) {
   }
   return <section className="card admin">
     <h2>用户管理</h2>
-    <p className="muted">自动分配 user001 起的可用账号，初始密码为 123123。请提醒用户登录后修改密码。</p>
+    <p className="muted">从 user001 起自动分配账号，创建和重置时生成 8 位随机密码。用户自行改密后无法复制，旧账号需先重置才能复制。</p>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="success" role="status">{notice}</p>}
     <form className="create-form" onSubmit={event => {
@@ -180,18 +196,21 @@ function UserAdmin({ session }: { session: Session }) {
           <span className="admin-user-name"><strong>{user.username}</strong> · {user.admin_note || (user.role === 'admin' ? '管理员' : '未备注')} · {user.enabled ? '启用' : '已禁用'}</span>
           <div className="actions">
           <button className="secondary" disabled={busy} onClick={() => setNoteId(noteId === user.id ? null : user.id)}>编辑备注</button>
-          <button className="secondary" disabled={busy} onClick={() => setCreditDialog({ id: user.id, mode: 'topup' })}>增加额度</button>
-          <button className="secondary" disabled={busy} onClick={() => setCreditDialog({ id: user.id, mode: 'history' })}>使用记录</button>
+          <button className="secondary" disabled={busy} onClick={() => setCreditDialog(user.id)}>增加额度</button>
           {user.id !== session.user.id && <>
             <button className="secondary" disabled={busy} onClick={() => toggle(user)}>{user.enabled ? '禁用' : '启用'}</button>
-            <button className="secondary" disabled={busy} onClick={() => setResetId(resetId === user.id ? null : user.id)}>重置密码</button>
+            {user.role === 'user' && <>
+              <button className="secondary" disabled={busy || !user.can_copy_password}
+                title={user.can_copy_password ? undefined : '无可复制的系统密码，如需重新分配请重置密码'}
+                onClick={() => void copyPassword(user)}>复制密码</button>
+              <button className="secondary" disabled={busy} onClick={() => reset(user)}>重置密码</button>
+            </>}
             <button className="secondary" disabled={busy} onClick={() => setKeyId(keyId === user.id ? null : user.id)}>
               API Key · {user.has_api_key ? '已配置' : '未配置'}</button>
           </>}
           </div>
         </div>
-        {creditDialog?.id === user.id && <CreditPanel key={creditDialog.mode} user={user} csrf={csrf} onUpdated={refresh}
-          mode={creditDialog.mode} onClose={() => setCreditDialog(null)} />}
+        {creditDialog === user.id && <CreditPanel user={user} csrf={csrf} onUpdated={refresh} onClose={() => setCreditDialog(null)} />}
         {noteId === user.id && <form className="reset-form" onSubmit={event => saveNote(event, user.id)}>
           <label>用户备注<textarea name="note" defaultValue={user.admin_note || ''} maxLength={500} rows={3} /></label>
           <button disabled={busy}>保存备注</button>
@@ -201,11 +220,6 @@ function UserAdmin({ session }: { session: Session }) {
           <label>用户 API Key<input name="key" type="password" required maxLength={1024} autoComplete="new-password" /></label>
           <button disabled={busy}>保存密钥</button>
           <button type="button" className="secondary" onClick={() => setKeyId(null)}>取消</button>
-        </form>}
-        {resetId === user.id && <form className="reset-form" onSubmit={event => reset(event, user.id)}>
-          <label>新密码<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
-          <button disabled={busy}>确认重置</button>
-          <button type="button" className="secondary" onClick={() => setResetId(null)}>取消</button>
         </form>}
       </div>)}
       {!users.length && !error && <p className="muted">正在加载账号…</p>}

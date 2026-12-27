@@ -17,12 +17,12 @@ class LoginBody(BaseModel):
 
 class PasswordBody(BaseModel):
     current_password: str = Field(max_length=128)
-    new_password: str = Field(min_length=12, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class CreateUserBody(BaseModel):
     username: str = Field(min_length=3, max_length=32)
-    password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
 
 
 class UserKeyBody(BaseModel):
@@ -35,10 +35,6 @@ class EnabledBody(BaseModel):
 
 class NoteBody(BaseModel):
     note: str = Field(max_length=500)
-
-
-class ResetBody(BaseModel):
-    password: str = Field(min_length=12, max_length=128)
 
 
 def service(request: Request) -> AuthService:
@@ -124,8 +120,8 @@ def list_users(request: Request, actor: SessionUser = Depends(admin_session), au
 
 
 @router.post("/admin/users/auto", status_code=201)
-def create_numbered_user(actor: SessionUser = Depends(admin_mutation), auth: AuthService = Depends(service)):
-    return {"user": auth.create_numbered_user(actor)}
+def create_numbered_user(request: Request, actor: SessionUser = Depends(admin_mutation), auth: AuthService = Depends(service)):
+    return {"user": auth.create_numbered_user(actor, request.app.state.server_config.cipher())}
 
 
 @router.post("/admin/users/{user_id}/api-key")
@@ -153,7 +149,13 @@ def set_note(user_id: str, body: NoteBody, actor: SessionUser = Depends(admin_mu
 
 
 @router.post("/admin/users/{user_id}/password")
-def reset_password(user_id: str, body: ResetBody, actor: SessionUser = Depends(admin_mutation),
+def reset_password(user_id: str, request: Request, actor: SessionUser = Depends(admin_mutation),
                    auth: AuthService = Depends(service)):
-    auth.reset_password(actor, user_id, body.password)
+    auth.reset_password(actor, user_id, request.app.state.server_config.cipher())
     return {"ok": True}
+
+
+@router.post("/admin/users/{user_id}/copy-password")
+def copy_password(user_id: str, request: Request, actor: SessionUser = Depends(admin_mutation),
+                  auth: AuthService = Depends(service)):
+    return {"password": auth.issued_password(actor, user_id, request.app.state.server_config.cipher())}

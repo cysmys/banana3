@@ -47,7 +47,6 @@ def test_login_logout_and_csrf(auth_app, bootstrap_password):
 
 def test_user_permissions_disable_reset_and_ownership(auth_app, bootstrap_password):
     password = secrets.token_urlsafe(24)
-    replacement = secrets.token_urlsafe(24)
     with TestClient(auth_app) as admin:
         session = admin_login(admin, bootstrap_password)
         created = admin.post("/api/admin/users", headers=headers(session), json={"username": "artist", "password": password})
@@ -75,8 +74,11 @@ def test_user_permissions_disable_reset_and_ownership(auth_app, bootstrap_passwo
             assert admin.patch(f"/api/admin/users/{user['id']}", headers=headers(session),
                                json={"enabled": True}).status_code == 200
             assert login(user_client, "artist", password).status_code == 200
-            assert admin.post(f"/api/admin/users/{user['id']}/password", headers=headers(session),
-                              json={"password": replacement}).status_code == 200
+            path = f"/api/admin/users/{user['id']}"
+            assert admin.post(path + "/copy-password", headers=headers(session)).status_code == 409
+            assert admin.post(path + "/password", headers=headers(session)).status_code == 200
+            replacement = admin.post(path + "/copy-password", headers=headers(session)).json()["password"]
+            assert len(replacement) == 8
             assert user_client.get("/api/auth/session").status_code == 401
             assert login(user_client, "artist", password).status_code == 401
             assert login(user_client, "artist", replacement).status_code == 200
@@ -100,8 +102,45 @@ def test_admin_user_notes(auth_app, bootstrap_password):
         assert next(item for item in users if item["id"] == user["id"])["admin_note"] == "项目负责人"
         assert admin.patch(path, headers=headers(session), json={"note": "x" * 501}).status_code == 422
         with TestClient(auth_app) as ordinary:
-            ordinary_session = login(ordinary, user["username"], "123123").json()
+            issued = admin.post(f"/api/admin/users/{user['id']}/copy-password", headers=headers(session)).json()["password"]
+            ordinary_session = login(ordinary, user["username"], issued).json()
             assert ordinary.patch(path, headers=headers(ordinary_session), json={"note": "修改"}).status_code == 403
+
+
+def test_issued_password_lifecycle(auth_app, bootstrap_password):
+    with TestClient(auth_app) as admin, TestClient(auth_app) as user:
+        ah = headers(admin_login(admin, bootstrap_password))
+        created = admin.post("/api/admin/users/auto", headers=ah)
+        account = created.json()["user"]
+        path = f"/api/admin/users/{account['id']}"
+        copy_url = path + "/copy-password"
+        assert admin.post(copy_url, headers=ORIGIN).status_code == 403
+        response = admin.post(copy_url, headers=ah)
+        issued = response.json()["password"]
+        assert response.headers["cache-control"] == "no-store"
+        assert len(issued) == 8 and issued.isalnum()
+        assert issued not in created.text and issued not in admin.get("/api/admin/users").text
+        with auth_app.state.auth.db.connection() as conn:
+            row = conn.execute("SELECT issued_password FROM users WHERE id=?", (account["id"],)).fetchone()
+            assert issued.encode() not in row[0]
+        uh = headers(login(user, account["username"], issued).json())
+        assert user.post(copy_url, headers=uh).status_code == 403
+        assert user.post(path + "/password", headers=uh).status_code == 403
+        assert admin.post(copy_url, headers=ah).json()["password"] == issued
+        assert admin.post(path + "/password", headers=ah).status_code == 200
+        new = admin.post(copy_url, headers=ah).json()["password"]
+        assert len(new) == 8 and new != issued
+        assert user.get("/api/auth/session").status_code == 401
+        assert login(user, account["username"], issued).status_code == 401
+        uh = headers(login(user, account["username"], new).json())
+        for password, status in [("1234567", 422), ("12345678", 200)]:
+            assert user.post("/api/auth/password", headers=uh, json={
+                "current_password": new, "new_password": password}).status_code == status
+        assert admin.post(copy_url, headers=ah).status_code == 409
+        assert login(user, account["username"], "12345678").status_code == 200
+        auth_app.state.server_config.encryption_key = ""
+        assert admin.post(path + "/password", headers=ah).status_code == 503
+        assert login(user, account["username"], "12345678").status_code == 200
 
 
 def test_password_change_rotates_sessions(auth_app, bootstrap_password):

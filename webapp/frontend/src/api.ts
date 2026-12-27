@@ -7,6 +7,7 @@ export interface User {
   enabled: boolean
   created_at: number
   has_api_key?: boolean
+  can_copy_password?: boolean
 }
 
 export interface Session {

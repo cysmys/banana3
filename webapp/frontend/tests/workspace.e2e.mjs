@@ -64,6 +64,16 @@ const api = httpServer(async (req, res) => {
     return json(res, req.method === 'POST' ? 201 : 200, { style })
   }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === `/api/admin/users/${user.id}/password`) {
+    assert.equal(body.length, 0)
+    user.can_copy_password = true
+    return json(res, 200, { ok: true })
+  }
+  if (path === `/api/admin/users/${user.id}/copy-password`) {
+    assert.equal(req.method, 'POST')
+    assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
+    return json(res, 200, { password: 'Mock8pwd' })
+  }
   if (path === '/api/admin/credits/initial') {
     if (req.method === 'PATCH') initialCredit = Number(JSON.parse(body).amount_cny).toFixed(2)
     return json(res, 200, { initial_cny: initialCredit })
@@ -209,6 +219,22 @@ try {
   await adminPage.getByLabel('密码').fill('test-only-password')
   await adminPage.getByRole('button', { name: '登录', exact: true }).click()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      write: async items => { window.copied = await (await items[0].getType('text/plain')).text() },
+      writeText: async text => { window.copied = text },
+    } })
+  })
+  const copyPassword = adminPage.getByRole('button', { name: '复制密码' })
+  await copyPassword.waitFor()
+  assert.ok(await copyPassword.isDisabled())
+  assert.equal(await adminPage.getByText('使用记录', { exact: true }).count(), 0)
+  adminPage.once('dialog', dialog => dialog.accept())
+  await adminPage.getByRole('button', { name: '重置密码' }).click()
+  await copyPassword.click()
+  await adminPage.getByText('user001 的密码已复制。').waitFor()
+  assert.equal(await adminPage.evaluate(() => window.copied), 'Mock8pwd')
+  assert.equal(await adminPage.getByText('Mock8pwd').count(), 0)
   await adminPage.getByLabel('新用户初始额度（元）').fill('12.50')
   await adminPage.getByRole('button', { name: '保存初始额度' }).click()
   await adminPage.getByText(/当前初始额度 ¥12.50/).waitFor()
@@ -710,6 +736,7 @@ try {
   await page.locator('.account-menu summary').click()
   await page.getByRole('button', { name: '修改密码' }).click()
   await page.getByRole('heading', { name: '修改密码' }).waitFor()
+  assert.equal(await page.locator('input[name="new"]').getAttribute('minlength'), '8')
   await page.getByRole('button', { name: '返回工作台' }).click()
   await page.locator('.thumb').first().waitFor()
   assert.ok(await alphaAt(.15, .15))

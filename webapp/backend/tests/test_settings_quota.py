@@ -105,7 +105,8 @@ def test_initial_credit_new_users_only(settings_app, bootstrap_password):
             assert wallet["cny"] == expected
             assert [(e["kind"], e["amount_cny"]) for e in wallet["entries"]] == [("initial", expected)]
         with TestClient(settings_app) as user:
-            uh = login(user, "user001", "123123")
+            issued = admin.post(f"/api/admin/users/{ids[0]}/copy-password", headers=headers).json()["password"]
+            uh = login(user, "user001", issued)
             assert user.patch(url, headers=uh, json={"amount_cny": "9"}).status_code == 403
 
 

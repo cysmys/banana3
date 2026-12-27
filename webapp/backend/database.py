@@ -168,6 +168,9 @@ MIGRATIONS = (
             SELECT NEW.id,'initial',initial_cents,initial_cents,NEW.created_at FROM credit_settings WHERE id=1;
         END""",
     ),
+    (
+        "ALTER TABLE users ADD COLUMN issued_password BLOB",
+    ),
 )
 
 

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -31,7 +32,8 @@ def png(size=(8, 8), color="white"):
 
 
 @pytest.fixture
-def generation_app(tmp_path, bootstrap_password):
+def generation_app(tmp_path, bootstrap_password, monkeypatch):
+    monkeypatch.setenv("NB_WEB_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
     return create_app(WebSettings(tmp_path / "web", cookie_secure=False, allowed_origins=("http://testserver",)),
                       frontend_dir=tmp_path / "no-build", bootstrap_password=bootstrap_password,
                       generation_settings=GenerationSettings(base_url="https://provider.invalid/v1",
@@ -72,12 +74,11 @@ def test_internal_credit_lifecycle(generation_app, bootstrap_password):
         ah = sign_in(admin, "admin", bootstrap_password)
         user = admin.post("/api/admin/users/auto", headers=ah).json()["user"]
         uid = user["id"]
+        issued = admin.post(f"/api/admin/users/{uid}/copy-password", headers=ah).json()["password"]
         with TestClient(generation_app) as client:
-            from cryptography.fernet import Fernet
             store = generation_app.state.server_config
-            store.encryption_key = Fernet.generate_key().decode()
             store.set_user_key(uid, "test-user-key")
-            uh = sign_in(client, user["username"], "123123")
+            uh = sign_in(client, user["username"], issued)
             assert client.get("/api/quota").json()["cny"] == "20.00"
             assert client.get("/api/admin/users/" + uid + "/credits").status_code == 403
             assert client.patch("/api/admin/credits/price", headers=uh, json={"amount_cny": "1"}).status_code == 403
@@ -275,7 +276,8 @@ def test_camera_view_uses_admin_template_and_preserves_annotations(generation_ap
     with TestClient(generation_app) as client, TestClient(generation_app) as user:
         headers = sign_in(client, "admin", bootstrap_password)
         account = client.post("/api/admin/users/auto", headers=headers).json()["user"]
-        user_headers = sign_in(user, account["username"], "123123")
+        issued = client.post(f"/api/admin/users/{account['id']}/copy-password", headers=headers).json()["password"]
+        user_headers = sign_in(user, account["username"], issued)
         template = "保持家具布局，向{direction}调整{angle}度。"
         default_template = client.get(endpoint).json()["template"]
         assert "拍摄主体为{subject}" in default_template
@@ -352,7 +354,8 @@ def test_box_preview_matches_dispatch_and_checks_ownership(generation_app, boots
     with TestClient(generation_app) as client, TestClient(generation_app) as other:
         headers = sign_in(client, "admin", bootstrap_password)
         user = client.post("/api/admin/users/auto", headers=headers).json()["user"]
-        other_headers = sign_in(other, user["username"], "123123")
+        issued = client.post(f"/api/admin/users/{user['id']}/copy-password", headers=headers).json()["password"]
+        other_headers = sign_in(other, user["username"], issued)
         endpoint = "/api/admin/layout-prompt"
         assert other.get(endpoint).status_code == 403
         assert other.patch(endpoint, headers=other_headers, json={"template": "x"}).status_code == 403

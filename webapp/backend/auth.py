@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
+from cryptography.fernet import Fernet, InvalidToken
 
 from webapp.backend.database import Database
 
@@ -26,9 +27,9 @@ class AuthError(Exception):
         self.message = message
 
 
-def validate_password(password: str) -> None:
-    if not 12 <= len(password) <= 128:
-        raise AuthError(400, "invalid_password", "密码长度须为 12 至 128 个字符")
+def validate_password(password: str, minimum: int = 8) -> None:
+    if not minimum <= len(password) <= 128:
+        raise AuthError(400, "invalid_password", f"密码长度须为 {minimum} 至 128 个字符")
 
 
 def normalize_username(username: str) -> str:
@@ -70,7 +71,7 @@ class AuthService:
                 return
         if not password:
             raise RuntimeError("首次启动请设置 NB_WEB_ADMIN_PASSWORD（至少 12 个字符）")
-        validate_password(password)
+        validate_password(password, 12)
         password_hash = self.hasher.hash(password)
         now = int(time.time())
         with self.db.transaction() as conn:
@@ -164,7 +165,7 @@ class AuthService:
 
     def change_password(self, actor: SessionUser, current_password: str, new_password: str,
                         ip: str) -> tuple[str, str]:
-        validate_password(new_password)
+        validate_password(new_password, 12 if actor.user["role"] == "admin" else 8)
         pair_scope, attempt_id = self._reserve_login(ip, "password-change:" + actor.user_id, int(time.time()))
         with self.db.connection() as conn:
             row = conn.execute("SELECT password_hash FROM users WHERE id=?", (actor.user_id,)).fetchone()
@@ -174,7 +175,7 @@ class AuthService:
         now = int(time.time())
         with self.db.transaction() as conn:
             self._authorize(conn, actor)
-            changed = conn.execute("""UPDATE users SET password_hash=?, password_changed_at=?
+            changed = conn.execute("""UPDATE users SET password_hash=?, password_changed_at=?, issued_password=NULL
                 WHERE id=? AND password_hash=?""", (password_hash, now, actor.user_id, row["password_hash"]))
             if changed.rowcount != 1:
                 raise AuthError(409, "account_changed", "账号状态已变更，请重新登录")
@@ -186,7 +187,8 @@ class AuthService:
     def list_users(self, actor: SessionUser) -> list[dict]:
         with self.db.connection() as conn:
             self._authorize(conn, actor, admin=True)
-            return [public_user(row) for row in conn.execute("SELECT * FROM users ORDER BY created_at, username")]
+            return [{**public_user(row), "can_copy_password": row["issued_password"] is not None}
+                    for row in conn.execute("SELECT * FROM users ORDER BY created_at, username")]
 
     def create_user(self, actor: SessionUser, username: str, password: str) -> dict:
         username = normalize_username(username)
@@ -202,17 +204,24 @@ class AuthService:
                 raise AuthError(409, "username_exists", "账号已存在") from exc
             return public_user(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
-    def create_numbered_user(self, actor: SessionUser) -> dict:
-        password_hash = self.hasher.hash("123123")
+    def _issue_password(self, user_id: str, cipher: Fernet) -> tuple[str, bytes]:
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        password = "".join(secrets.choice(alphabet) for _ in range(8))
+        return self.hasher.hash(password), cipher.encrypt(f"issued:{user_id}:{password}".encode())
+
+    def create_numbered_user(self, actor: SessionUser, cipher: Fernet) -> dict:
+        user_id = str(uuid4())
+        password_hash, issued = self._issue_password(user_id, cipher)
         with self.db.transaction() as conn:
             self._authorize(conn, actor, admin=True)
             used = {row[0].lower() for row in conn.execute("SELECT username FROM users")}
             number = 1
             while f"user{number:03d}" in used:
                 number += 1
-            user_id, now = str(uuid4()), int(time.time())
-            conn.execute("INSERT INTO users (id, username, password_hash, role, enabled, created_at, password_changed_at) VALUES (?, ?, ?, 'user', 1, ?, ?)",
-                         (user_id, f"user{number:03d}", password_hash, now, now))
+            now = int(time.time())
+            conn.execute("""INSERT INTO users (id, username, password_hash, role, enabled, created_at,
+                password_changed_at, issued_password) VALUES (?, ?, ?, 'user', 1, ?, ?, ?)""",
+                         (user_id, f"user{number:03d}", password_hash, now, now, issued))
             return public_user(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
     def set_note(self, actor: SessionUser, user_id: str, note: str) -> dict:
@@ -238,15 +247,30 @@ class AuthService:
                 conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             return public_user(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
-    def reset_password(self, actor: SessionUser, user_id: str, password: str) -> None:
-        validate_password(password)
-        password_hash = self.hasher.hash(password)
+    def issued_password(self, actor: SessionUser, user_id: str, cipher: Fernet) -> str:
+        with self.db.connection() as conn:
+            self._authorize(conn, actor, admin=True)
+            row = conn.execute("SELECT issued_password FROM users WHERE id=? AND role='user'", (user_id,)).fetchone()
+        if not row or not row[0]:
+            raise AuthError(409, "password_unavailable", "没有可复制的系统密码，如需重新分配请重置密码")
+        try:
+            value = cipher.decrypt(row[0]).decode()
+        except (InvalidToken, ValueError, TypeError):
+            raise AuthError(409, "invalid_issued_password", "无法解密系统密码，请检查服务端密钥") from None
+        prefix = f"issued:{user_id}:"
+        if not value.startswith(prefix):
+            raise AuthError(409, "invalid_issued_password", "系统密码与账号不匹配")
+        return value[len(prefix):]
+
+    def reset_password(self, actor: SessionUser, user_id: str, cipher: Fernet) -> None:
+        password_hash, issued = self._issue_password(user_id, cipher)
         with self.db.transaction() as conn:
             self._authorize(conn, actor, admin=True)
             if actor.user_id == user_id:
                 raise AuthError(400, "self_management", "请在修改密码中输入当前密码")
-            changed = conn.execute("UPDATE users SET password_hash=?, password_changed_at=? WHERE id=?",
-                                   (password_hash, int(time.time()), user_id))
+            changed = conn.execute("""UPDATE users SET password_hash=?, password_changed_at=?, issued_password=?
+                                    WHERE id=? AND role='user'""",
+                                   (password_hash, int(time.time()), issued, user_id))
             if changed.rowcount != 1:
                 raise AuthError(404, "user_not_found", "账号不存在")
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
