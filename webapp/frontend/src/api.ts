@@ -9,6 +9,7 @@ export interface User {
   has_api_key?: boolean
   can_copy_password?: boolean
   guide_status?: 'new' | 'skipped' | 'completed'
+  annotation_lesson?: number
 }
 
 export interface Session {

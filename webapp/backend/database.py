@@ -179,6 +179,10 @@ MIGRATIONS = (
         """ALTER TABLE users ADD COLUMN guide_status TEXT NOT NULL DEFAULT 'new'
             CHECK(guide_status IN ('new','skipped','completed'))""",
     ),
+    (
+        """ALTER TABLE users ADD COLUMN annotation_lesson INTEGER NOT NULL DEFAULT 0
+            CHECK(annotation_lesson BETWEEN 0 AND 3)""",
+    ),
 )
 
 

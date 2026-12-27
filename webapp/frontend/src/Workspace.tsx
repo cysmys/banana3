@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
 import { WorkspaceGuide } from './WorkspaceGuide'
+import { ShapePicker } from './ShapePicker'
+import { LessonHub } from './LessonHub'
 import { CameraViewDialog } from './CameraViewDialog'
 import { LayoutPreview, type PreviewData } from './LayoutPreview'
 import { emptyEditor, type Annotation, type EditorState, type Shape } from './editor'
@@ -118,6 +120,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [busy, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [guide, setGuide] = useState<number | null>(session.user.guide_status === 'new' ? 0 : null)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [lesson, setLesson] = useState(session.user.annotation_lesson ?? 0)
+  const [introDone, setIntroDone] = useState(session.user.guide_status === 'completed')
   const [railCollapsed, setCollapsed] = useState(false)
   const collapsed = railCollapsed && guide !== 4
   const [thumbSize, setThumbSize] = useState<'small' | 'medium' | 'large'>('medium')
@@ -497,6 +502,39 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       onClick={() => { setHint(null); action() }}>
       {name === 'hints' ? <span aria-hidden="true" className={hintsEnabled ? 'hint-icon' : 'hint-icon off'}>文</span> : <Icon name={name} />}
     </button>
+  function toolbar(practice?: { activate: () => void; highlight: boolean }) {
+    const render: typeof tool = practice ? (name, label) => {
+      const active = name === 'annotate'
+      return <button key={name} type="button" aria-label={label} disabled={!active}
+        className={active ? 'tool ' + (practice.highlight ? 'lesson-focus' : 'selected') : 'tool'}
+        onClick={active ? practice.activate : undefined}>
+        {name === 'hints' ? <span aria-hidden="true" className="hint-icon">文</span> : <Icon name={name} />}
+        {active && practice.highlight && <span className="lesson-arrow" aria-hidden="true">← 点击空间标注</span>}
+      </button>
+    } : tool
+    return (
+      <aside className="toolstrip" aria-label="画布工具">
+        {render('select', '选择与平移', () => chooseTool('select'), toolMode === 'select')}
+        {render('brush', '画笔', () => chooseTool('brush'), toolMode === 'brush')}
+        {render('erase', '橡皮擦', () => chooseTool('eraser'), toolMode === 'eraser')}
+        <span className="tool-divider" />
+        {render('analyze', '智能分析', analyze)}
+        {render('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
+        {render('box', '立方体摆放', () => chooseTool('box'), toolMode === 'box')}
+        {render('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
+        {render('style', '调整风格', () => {
+          if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
+          if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+          if (!annotationReady) { setError('请先载入原图标注。'); return }
+          setStylePicker('preset')
+        }, stylePicker === 'preset')}
+        {render('camera', '改变视角', openCameraView, cameraOpen)}
+        {render('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
+        <span className="tool-divider" />
+        {render('hints', hintsEnabled ? '关闭中文提示' : '开启中文提示', toggleHints)}
+      </aside>
+    )
+  }
   return <div className="workbench">
     <header className="workbar">
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
@@ -515,7 +553,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
         <button className="ghost quota-pill" onClick={() => void refreshQuota(true)} title="点击刷新剩余额度">
           剩余额度：{quotaLabel(quota)}</button>
-        <button className="ghost guide-help" aria-label="新手引导" title="重新查看新手引导" onClick={() => setGuide(0)}><Icon name="help" /></button>
+        <button className="ghost guide-help" aria-label="帮助中心" title="帮助中心" onClick={() => setHelpOpen(true)}><Icon name="help" /></button>
         <details className="account-menu"><summary>设置 · {session.user.username}</summary>
           <div className="account-pop">
             <button className="secondary" onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); onPanel('password') }}>修改密码</button>
@@ -534,39 +572,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
           onError={setError} regions={analysis}
           onOpen={() => fileInput.current?.click()} onDropFile={file => void upload(file, 'upload')} />
-        <aside className="toolstrip" aria-label="画布工具">
-          {tool('select', '选择与平移', () => chooseTool('select'), toolMode === 'select')}
-          {tool('brush', '画笔', () => chooseTool('brush'), toolMode === 'brush')}
-          {tool('erase', '橡皮擦', () => chooseTool('eraser'), toolMode === 'eraser')}
-          <span className="tool-divider" />
-          {tool('analyze', '智能分析', analyze)}
-          {tool('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
-          {tool('box', '立方体摆放', () => chooseTool('box'), toolMode === 'box')}
-          {tool('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
-          {tool('style', '调整风格', () => {
-            if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
-            if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
-            if (!annotationReady) { setError('请先载入原图标注。'); return }
-            setStylePicker('preset')
-          }, stylePicker === 'preset')}
-          {tool('camera', '改变视角', openCameraView, cameraOpen)}
-          {tool('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
-          <span className="tool-divider" />
-          {tool('hints', hintsEnabled ? '关闭中文提示' : '开启中文提示', toggleHints)}
-        </aside>
+        {toolbar()}
         {hint && <span className="tool-hint" role="tooltip" style={{ left: hint.left, top: hint.top }}>{hint.label}</span>}
         {(toolMode === 'brush' || toolMode === 'eraser' || toolMode === 'annotate') && <div className="tool-options">
           {toolMode === 'annotate' ? <>
-            <div className="shape-picker" role="group" aria-label="标注形状">
-              {([['rect', '矩形'], ['polygon', '多边形'], ['ellipse', '椭圆']] as const).map(([id, label]) =>
-                <button key={id} type="button" aria-pressed={shape === id} onClick={() => setShape(id)}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
-                    {id === 'rect' ? <rect x="2" y="5" width="20" height="14" rx="1" /> :
-                      id === 'polygon' ? <path d="M3 9 13 2 22 10 17 21 5 18Z" /> :
-                      <ellipse cx="12" cy="12" rx="10" ry="7" />}
-                  </svg>{label}
-                </button>)}
-            </div>
+            <ShapePicker shape={shape} setShape={setShape} />
             {shape === 'polygon' ? <>
               <small>{vertexCount >= 32 ? '已达 32 点上限' : vertexCount ? '已添加 ' + vertexCount + ' 个顶点' : '单击添加顶点'} · 点起点或右键闭合</small>
               <button className="secondary vertex-undo" disabled={!vertexCount}
@@ -696,7 +706,15 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       send={() => { setPreview(null); void queue(preview.body) }} />}
     {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
+    {helpOpen && <LessonHub introDone={introDone} toolbar={toolbar} checkpoint={lesson}
+      close={() => setHelpOpen(false)} intro={() => { setHelpOpen(false); setGuide(0) }}
+      save={async checkpoint => {
+        if (checkpoint <= lesson) return
+        await apiRequest('/auth/guide/annotations', { method: 'POST', csrf, body: { checkpoint } })
+        setLesson(previous => Math.max(previous, checkpoint))
+      }} />}
     {guide !== null && <WorkspaceGuide step={guide} onStep={setGuide} onFinish={(status, password) => {
+      if (status === 'completed') setIntroDone(true)
       setGuide(null)
       if (password) onPanel('password')
       void apiRequest('/auth/guide', { method: 'POST', csrf, body: { status } })

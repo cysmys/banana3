@@ -17,6 +17,11 @@ class GuideStatus(BaseModel):
     status: Literal["skipped", "completed"]
 
 
+class AnnotationLesson(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    checkpoint: int = Field(strict=True, ge=1, le=3)
+
+
 class LoginBody(BaseModel):
     username: str = Field(max_length=128)
     password: str = Field(max_length=128)
@@ -102,6 +107,13 @@ def session(actor: SessionUser = Depends(current_session)):
 def finish_guide(body: GuideStatus, actor: SessionUser = Depends(mutation_session),
                  auth: AuthService = Depends(service)):
     auth.finish_guide(actor, body.status)
+    return {"ok": True}
+
+
+@router.post("/auth/guide/annotations")
+def annotation_lesson(body: AnnotationLesson, actor: SessionUser = Depends(mutation_session),
+                      auth: AuthService = Depends(service)):
+    auth.save_annotation_lesson(actor, body.checkpoint)
     return {"ok": True}
 
 

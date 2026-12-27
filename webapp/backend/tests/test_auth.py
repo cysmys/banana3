@@ -170,12 +170,21 @@ def test_workspace_guide_is_account_scoped(auth_app, bootstrap_password):
                 "username": username, "password": password}).status_code == 201
         initial = login(client, "guide_one", password).json()
         assert initial["user"]["guide_status"] == "new"
+        lesson = url + "/annotations"
+        assert admin.post(lesson, headers=ah, json={"checkpoint": 1}).status_code == 403
+        assert client.post(lesson, headers=ORIGIN, json={"checkpoint": 1}).status_code == 403
+        for bad in ({"checkpoint": 4}, {"checkpoint": 1, "user_id": "other"}):
+            assert client.post(lesson, headers=headers(initial), json=bad).status_code == 422
+        for checkpoint in (1, 2, 3, 1):
+            assert client.post(lesson, headers=headers(initial), json={"checkpoint": checkpoint}).status_code == 200
         assert client.post(url, headers=ORIGIN, json={"status": "completed"}).status_code == 403
         assert client.post(url, headers=headers(initial), json={"status": "completed", "user_id": "other"}).status_code == 422
         assert client.post(url, headers=headers(initial), json={"status": "skipped"}).status_code == 200
         assert client.get("/api/auth/session").json()["user"]["guide_status"] == "skipped"
         assert login(client, "guide_two", password).json()["user"]["guide_status"] == "new"
+        assert client.get("/api/auth/session").json()["user"]["annotation_lesson"] == 0
         again = login(client, "guide_one", password).json()
+        assert again["user"]["annotation_lesson"] == 3
         assert again["user"]["guide_status"] == "skipped"
         for status in ("completed", "skipped"):
             assert client.post(url, headers=headers(again), json={"status": status}).status_code == 200

@@ -46,6 +46,7 @@ def digest(value: str) -> str:
 def public_user(row: sqlite3.Row) -> dict:
     return {"id": row["id"], "username": row["username"], "role": row["role"],
             "guide_status": row["guide_status"],
+            "annotation_lesson": row["annotation_lesson"],
             "enabled": bool(row["enabled"]), "created_at": row["created_at"], "admin_note": row["admin_note"]}
 
 
@@ -166,6 +167,14 @@ class AuthService:
                 raise AuthError(403, "user_only", "仅工作台用户可保存引导状态")
             conn.execute("""UPDATE users SET guide_status=? WHERE id=? AND guide_status!='completed'""",
                          (status, actor.user_id))
+
+    def save_annotation_lesson(self, actor: SessionUser, checkpoint: int) -> None:
+        with self.db.transaction() as conn:
+            self._authorize(conn, actor)
+            if actor.user["role"] != "user":
+                raise AuthError(403, "user_only", "仅工作台用户可保存学习进度")
+            conn.execute("UPDATE users SET annotation_lesson=max(annotation_lesson, ?) WHERE id=?",
+                         (checkpoint, actor.user_id))
 
     def logout(self, actor: SessionUser) -> None:
         with self.db.transaction() as conn:

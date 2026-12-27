@@ -17,6 +17,15 @@ export interface EditorHandle {
   loadAnnotations: (items: Annotation[]) => void
 }
 interface Props {
+  practice?: {
+    image: string
+    overlay: (vertices: Point[], scale: number) => React.ReactNode
+    drawing: boolean
+    acceptRect: (item: Annotation) => boolean
+    acceptPoint: (point: Point, index: number, scale: number) => boolean
+    acceptFinish: (count: number) => boolean
+    onReady: () => void
+  }
   onVertexCount: (count: number) => void
   asset: Asset | null; onOpen: () => void; onDropFile: (file: File) => void
   tool: Tool; shape: Shape; brushSize: number; onEditorChange: (state: EditorState) => void
@@ -30,7 +39,7 @@ type Drag = { id: number; kind: 'pan'; x: number; y: number } |
   { id: number; kind: 'annotation'; index: number; start: Point; original: Annotation; handle: number }
 
 export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasViewport(
-  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, uploadReference, onVertexCount }, ref,
+  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, uploadReference, onVertexCount, practice }, ref,
 ) {
   const stage = useRef<HTMLDivElement>(null)
   const maskCanvas = useRef<HTMLCanvasElement>(null)
@@ -134,9 +143,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   }
   function finishPolygon() {
     const points = polygonRef.current
+    if (practice && !practice.acceptFinish(points.length)) return
     if (points.length >= 3 && annotations.length < 20) {
       const item: Annotation = { ...bounds(points), points, shape: 'polygon', name: '', description: '' }
-      editor.current?.setAnnotations([...annotations, item]); setSelected(annotations.length)
+      editor.current?.setAnnotations([...annotations, item]); if (!practice) setSelected(annotations.length)
     }
     updatePolygon([])
   }
@@ -150,11 +160,14 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       if (event.deltaY) apply(zoomAt(viewRef.current, viewRef.current.scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15), point))
     }
     function keydown(event: KeyboardEvent) {
-      if (!element!.getClientRects().length || document.querySelector('[aria-modal="true"]')) return
+      if (!element!.getClientRects().length || (!practice && document.querySelector('[aria-modal="true"]'))) return
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable]')) return
       if (event.code === 'Space' && !target?.closest('button, a, summary')) { event.preventDefault(); space.current = true }
-      if (event.key === 'Escape') { updatePolygon([]); setPreview(null); setSelected(-1) }
+      if (event.key === 'Escape') {
+        if (practice && polygonRef.current.length) event.preventDefault()
+        updatePolygon([]); setPreview(null); setSelected(-1)
+      }
       if (polygonRef.current.length) {
         const shortcut = event.ctrlKey || event.metaKey
         if (event.key === 'Backspace' || (shortcut && ['z', 'y'].includes(event.key.toLowerCase()))) {
@@ -163,6 +176,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
           return
         }
       }
+      if (practice) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault(); event.shiftKey ? editor.current?.redo() : editor.current?.undo(); setSelected(-1)
       }
@@ -217,12 +231,20 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     const near = (q: Point) => Math.hypot((p[0] - q[0]) * asset.width, (p[1] - q[1]) * asset.height) <= tolerance
     // Once drawing starts, vertices take priority over dragging existing annotations.
     const points = polygonRef.current
+    if (practice && !practice.drawing) return
     if (tool === 'annotate' && shape === 'polygon' && points.length) {
       if (nearStart(p, points)) return finishPolygon()
       if (inside && points.length < 32 && !near(points[points.length - 1])) {
+        if (practice && !practice.acceptPoint(p, points.length, view.scale)) return
         updatePolygon([...points, p])
         setCursor(p)
       }
+      return
+    }
+    if (practice && inside) {
+      if (shape === 'polygon') {
+        if (practice.acceptPoint(p, 0, view.scale)) updatePolygon([p])
+      } else capture(event, { id, kind: 'draw', start: bounded(p) })
       return
     }
     const current = annotations[selected]
@@ -313,7 +335,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     else if (d.kind === 'draw' && preview && asset &&
       (preview.xmax - preview.xmin) * asset.width * viewRef.current.scale >= 5 &&
       (preview.ymax - preview.ymin) * asset.height * viewRef.current.scale >= 5) {
-      editor.current?.setAnnotations([...annotations, preview]); setSelected(annotations.length)
+      if (!practice || practice.acceptRect(preview)) {
+        editor.current?.setAnnotations([...annotations, preview])
+        if (!practice) setSelected(annotations.length)
+      }
     } else if (d.kind === 'annotation' && preview && preview.xmax > preview.xmin && preview.ymax > preview.ymin &&
       JSON.stringify(preview) !== JSON.stringify(d.original)) {
       const next = annotations.slice(); next[d.index] = preview; editor.current?.setAnnotations(next)
@@ -351,7 +376,9 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       onPointerLeave={() => setCursor(null)}
       onLostPointerCapture={up} onContextMenu={event => { if (tool === 'annotate' && shape === 'polygon') { event.preventDefault(); finishPolygon() } }}
       onDoubleClick={() => { if (tool === 'annotate' && shape === 'polygon') finishPolygon(); else fit() }}>
-      <CanvasPreviews asset={asset} style={layerStyle} />
+    {practice ? <img className="canvas-image" src={practice.image} style={layerStyle} draggable={false}
+      alt="练习用卧室毛坯图" onLoad={practice.onReady} onError={() => onError('教学图片加载失败，请退出后重试。')} />
+      : <CanvasPreviews asset={asset} style={layerStyle} />}
       {asset ? <>
         <canvas ref={maskCanvas} className="canvas-layer mask-layer" style={layerStyle} aria-hidden="true" />
         <svg className="canvas-layer annotation-layer" style={layerStyle} viewBox={`0 0 ${sx} ${sy}`} aria-hidden="true">
@@ -384,6 +411,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
                 <circle key={n} cx={px * sx} cy={py * sy} r={5 / view.scale} fill="#f5c451" stroke="#171c22" strokeWidth={1 / view.scale} />)}
             </g>
           })}
+          {practice?.overlay(polygon, view.scale)}
           {!!polygon.length && <g className="polygon-draft" stroke="#f5c451" strokeWidth={2 / view.scale}>
             <polyline points={polygon.map(([x, y]) => `${x * sx},${y * sy}`).join(' ')}
               fill={polygon.length >= 3 ? '#f5c45124' : 'none'} />
@@ -422,7 +450,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
           instance.setAnnotations(next)
         })
       }} />}
-    {tool === 'annotate' && selected >= 0 && annotations[selected] && <div className="annotation-editor">
+    {!practice && tool === 'annotate' && selected >= 0 && annotations[selected] && <div className="annotation-editor">
       <strong>标注 {selected + 1}</strong>
       <input aria-label="标注名称" placeholder="物品名称" maxLength={80} value={name} onChange={e => setName(e.target.value)} />
       <textarea aria-label="标注描述" placeholder="位置与物品要求" maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} />
