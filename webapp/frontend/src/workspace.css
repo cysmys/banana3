@@ -83,7 +83,13 @@
 .canvas-layer { position: absolute; left: 50%; top: 50%; pointer-events: none; transform-origin: center; }
 .mask-layer { opacity: .48; }
 .annotation-layer { overflow: visible; }
-.canvas-stage.tool-brush, .canvas-stage.tool-eraser, .canvas-stage.tool-annotate { cursor: crosshair; }
+.canvas-stage.tool-annotate { cursor: crosshair; }
+.brush-cursor {
+  position: absolute; left: 0; top: 0; pointer-events: none; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px white, 0 0 0 1px #111c, 0 0 3px #0008;
+}
+.canvas-stage:not(.panning):has(> .brush-cursor:not([hidden])) { cursor: none; }
+.canvas-stage.panning .brush-cursor { visibility: hidden; }
 .canvas-stage.panning { cursor: grabbing; }
 .tool-options, .annotation-editor, .analysis-panel {
   position: absolute; z-index: 2; display: grid; gap: 8px; padding: 10px;

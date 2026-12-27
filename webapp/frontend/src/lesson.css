@@ -10,6 +10,19 @@
 .workbench .lesson-link:hover { border-color: var(--accent); }
 .lesson-link small { display: block; color: #b4c1d0; margin-top: 5px; }
 .lesson-link b, .lesson-body aside small { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.lesson-link + .lesson-link { margin-top: 10px; }
+.light-lesson figure { margin: 0; text-align: center; }
+.light-lesson figcaption { color: var(--muted); font-size: 13px; margin-top: 7px; }
+.light-example { position: relative; aspect-ratio: 2.4; overflow: hidden; border-radius: 10px; }
+.light-example img { position: absolute; top: 0; width: 480%; max-width: none; left: -182%; }
+.light-lesson .tool-options { top: 4px; padding: 6px 10px; gap: 4px; }
+.light-target rect { fill: #f9c34d22; stroke: #ffce47; stroke-width: 3; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px #391e00); }
+.light-target path { stroke: #e9353570; stroke-width: 32; stroke-linecap: round; }
+.light-target circle { fill: #ff414155; stroke: white; stroke-width: 3; animation: light-stroke 1.6s ease-in-out infinite alternate; }
+@keyframes light-stroke { to { transform: translateY(40px); } }
+.light-lesson .canvas-stage:active .light-target path, .light-lesson .canvas-stage:active .light-target circle { visibility: hidden; }
+.light-warning { color: #ffcf60; font-size: 16px; font-weight: 700; }
+.light-lesson aside > .light-warning { border-left: 3px solid var(--accent); padding: 10px; background: #ffca5114; }
 .lesson-room[open] { display: flex; flex-direction: column; width: 97vw; max-width: 97vw; height: 94dvh; max-height: 94dvh; padding: 0; overflow: hidden; }
 .lesson-room header { padding: 12px 20px; border-bottom: 1px solid var(--line); }
 .lesson-room progress { flex: 1; max-width: 360px; min-width: 0; height: 6px; accent-color: var(--accent); }
@@ -115,6 +128,7 @@
   .lesson-view.with-console { overflow: auto; grid-template-rows: minmax(110px,1fr) auto; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .light-target circle { animation: none; }
   .lesson-arrow, .lesson-style-tip, .lesson-prompt-tip, .lesson-complete[open],
   .lesson-dialog button, .lesson-dialog textarea, .lesson-target .lesson-beacon, .lesson-path, .demo-area, .demo-pointer { animation: none !important; }
 }

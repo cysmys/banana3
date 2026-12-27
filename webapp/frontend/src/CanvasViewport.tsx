@@ -19,6 +19,8 @@ export interface EditorHandle {
 interface Props {
   practice?: {
     image: string
+    alt?: string
+    onStroke?: (mask: HTMLCanvasElement) => void
     overlay: (vertices: Point[], scale: number) => React.ReactNode
     drawing: boolean
     acceptRect: (item: Annotation) => boolean
@@ -42,6 +44,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, uploadReference, onVertexCount, practice }, ref,
 ) {
   const stage = useRef<HTMLDivElement>(null)
+  const brushCursor = useRef<HTMLSpanElement>(null)
   const maskCanvas = useRef<HTMLCanvasElement>(null)
   const editor = useRef<CanvasEditor | null>(null)
   const viewRef = useRef<View>({ scale: 1, x: 0, y: 0, fit: true })
@@ -218,6 +221,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       capture(event, { id, kind: 'pan', x: event.clientX, y: event.clientY }); setPanning(true); return
     }
     if (event.button !== 0) return
+    if (practice && !practice.drawing) return
     const p = position(event), inside = p.every(n => n >= 0 && n <= 1)
     if ((tool === 'brush' || tool === 'eraser') && inside) {
       editor.current.begin()
@@ -231,7 +235,6 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     const near = (q: Point) => Math.hypot((p[0] - q[0]) * asset.width, (p[1] - q[1]) * asset.height) <= tolerance
     // Once drawing starts, vertices take priority over dragging existing annotations.
     const points = polygonRef.current
-    if (practice && !practice.drawing) return
     if (tool === 'annotate' && shape === 'polygon' && points.length) {
       if (nearStart(p, points)) return finishPolygon()
       if (inside && points.length < 32 && !near(points[points.length - 1])) {
@@ -294,7 +297,17 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     }
     capture(event, { id, kind: 'draw', start: bounded(p) })
   }
+  // Keep pointer movement outside React state and off the exported mask.
+  function positionBrush(event: ReactPointerEvent<HTMLDivElement>) {
+    const ring = brushCursor.current
+    if (!ring) return
+    if (event.pointerType === 'touch') { ring.hidden = true; return }
+    const rect = event.currentTarget.getBoundingClientRect()
+    ring.style.transform = `translate(${event.clientX - rect.left}px, ${event.clientY - rect.top}px) translate(-50%, -50%)`
+    ring.hidden = false
+  }
   function move(event: ReactPointerEvent<HTMLDivElement>) {
+    positionBrush(event)
     const d = drag.current
     if (!d && asset && polygonRef.current.length && event.pointerType !== 'touch') setCursor(position(event))
     if (!d || d.id !== event.pointerId || !asset) return
@@ -331,7 +344,10 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     const d = drag.current
     if (!d || d.id !== event.pointerId) return
     drag.current = null; setPanning(false)
-    if (d.kind === 'stroke') editor.current?.finish()
+    if (d.kind === 'stroke') {
+      editor.current?.finish()
+      if (maskCanvas.current) practice?.onStroke?.(maskCanvas.current)
+    }
     else if (d.kind === 'draw' && preview && asset &&
       (preview.xmax - preview.xmin) * asset.width * viewRef.current.scale >= 5 &&
       (preview.ymax - preview.ymin) * asset.height * viewRef.current.scale >= 5) {
@@ -373,11 +389,12 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     onDrop={event => { event.preventDefault(); if (event.dataTransfer.files[0]) onDropFile(event.dataTransfer.files[0]) }}>
     <div ref={stage} className={`canvas-stage ${panning ? 'panning' : ''} tool-${tool}`} tabIndex={0}
       aria-label="图片画布" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-      onPointerLeave={() => setCursor(null)}
+      onPointerEnter={positionBrush}
+      onPointerLeave={() => { setCursor(null); if (brushCursor.current) brushCursor.current.hidden = true }}
       onLostPointerCapture={up} onContextMenu={event => { if (tool === 'annotate' && shape === 'polygon') { event.preventDefault(); finishPolygon() } }}
       onDoubleClick={() => { if (tool === 'annotate' && shape === 'polygon') finishPolygon(); else fit() }}>
     {practice ? <img className="canvas-image" src={practice.image} style={layerStyle} draggable={false}
-      alt="练习用卧室毛坯图" onLoad={practice.onReady} onError={() => onError('教学图片加载失败，请退出后重试。')} />
+      alt={practice.alt ?? '练习用卧室毛坯图'} onLoad={practice.onReady} onError={() => onError('教学图片加载失败，请退出后重试。')} />
       : <CanvasPreviews asset={asset} style={layerStyle} />}
       {asset ? <>
         <canvas ref={maskCanvas} className="canvas-layer mask-layer" style={layerStyle} aria-hidden="true" />
@@ -424,6 +441,9 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
               stroke="#171c22" strokeWidth={1.5 / view.scale} />)}
           </g>}
         </svg>
+        {(tool === 'brush' || tool === 'eraser') &&
+          <span ref={brushCursor} className="brush-cursor" hidden aria-hidden="true"
+            style={{ width: brushSize * view.scale, height: brushSize * view.scale }} />}
       </> : <div className="canvas-empty"><h1>AI效果图创作工作台</h1><p>在下方输入提示词即可文生图</p>
         <p>打开图片或拖入图片开始编辑</p><button className="secondary" onClick={onOpen}>打开图片</button></div>}
     </div>

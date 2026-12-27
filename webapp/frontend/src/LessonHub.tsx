@@ -5,6 +5,7 @@ import { ShapePicker } from './ShapePicker'
 import { StylePicker } from './StylePicker'
 import type { Asset } from './workspaceApi'
 import './lesson.css'
+import { InpaintLesson, ceilingResult } from './InpaintLesson'
 
 const room = new URL('./lesson/bedroom.png', import.meta.url).href
 const result = new URL('./lesson/example.png', import.meta.url).href
@@ -61,12 +62,24 @@ function Target({ step, vertices, scale }: { step: number; vertices: Point[]; sc
   </g>
 }
 
+export type LessonToolbar = (practice: { activate: () => void; highlight: boolean; tool?: 'brush' | 'erase' }) => ReactNode
 interface Props {
-  introDone: boolean; toolbar: (practice: { activate: () => void; highlight: boolean }) => ReactNode; checkpoint: number
+  introDone: boolean; toolbar: LessonToolbar; checkpoint: number
+  inpaintDone: boolean; finishInpaint: () => Promise<void>
   close: () => void; intro: () => void; save: (value: number) => Promise<void>
 }
 
-export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save }: Props) {
+export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save, inpaintDone, finishInpaint }: Props) {
+  const [inpaint, setInpaint] = useState(false)
+  const [savingInpaint, setSavingInpaint] = useState(false)
+  const [inpaintError, setInpaintError] = useState(false)
+  async function saveInpaintProgress() {
+    setSavingInpaint(true)
+    setInpaintError(false)
+    try { await finishInpaint() }
+    catch { setInpaintError(true) }
+    finally { setSavingInpaint(false) }
+  }
   const dialog = useRef<HTMLDialogElement>(null)
   const completion = useRef<HTMLDialogElement>(null)
   const [attempt, setAttempt] = useState(0)
@@ -146,11 +159,12 @@ export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save }
   }
   const closing = count === outline.length
   const drawing = step === 3 || step === 6
-  return <dialog className={'lesson-dialog ' + (step < 0 ? 'lesson-menu' : 'lesson-room')}
-    ref={dialog} aria-modal="true" aria-label={step < 0 ? '帮助中心' : '空间标注练习'}
+  const menu = step < 0 && !inpaint
+  return <dialog className={'lesson-dialog ' + (menu ? 'lesson-menu' : 'lesson-room')}
+    ref={dialog} aria-modal="true" aria-label={menu ? '帮助中心' : inpaint ? '局部修改练习' : '空间标注练习'}
     onCancel={e => { e.preventDefault(); close() }}
     onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
-    {step < 0 ? <>
+    {menu ? <>
       <header><h2>帮助中心</h2><button className="ghost" onClick={close} aria-label="关闭帮助中心">✕</button></header>
       <p>快速入门</p>
       <button className="lesson-link" onClick={intro}><span>工作台基础介绍<small>认识工具栏、画布、最近任务与账号设置</small></span>
@@ -158,7 +172,12 @@ export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save }
       <p>专项实操</p>
       <button className="lesson-link" onClick={restart}><span>空间标注<small>卧室背景墙与通顶衣柜 · 约 2 分钟 · 免费</small></span>
         <b>{['开始练习','学习中','继续练习','已完成 · 重练'][checkpoint]} →</b></button>
-    </> : <>
+      <button className="lesson-link" onClick={() => setInpaint(true)}><span>局部修改<small>用蒙版将射灯换成吸顶灯 · 约 1 分钟 · 免费</small></span>
+        <b>{inpaintDone ? '已完成 · 重练' : '开始练习'} →</b></button>
+    </> : inpaint ? <InpaintLesson key={attempt} toolbar={toolbar} close={close} complete={() => {
+      completion.current?.showModal()
+      void saveInpaintProgress()
+    }} /> : <>
       <header><strong>空间标注练习</strong><progress max={titles.length} value={step+1} /><span>{step+1} / {titles.length}</span>
         <button className="ghost" disabled={step === 10} onClick={close}>退出练习</button></header>
       <div className="lesson-body" ref={body}>
@@ -265,7 +284,8 @@ export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save }
       </div>
       {step === 10 && <StylePicker kind="prompt" lessonPreview={result}
         onClose={() => go(style ? 11 : 9)} onSelect={choice => { setStyle(choice.name); go(11) }} />}
-      <dialog className="lesson-complete" ref={completion} aria-labelledby="lesson-done-title"
+    </>}
+    {!menu && <dialog className="lesson-complete" ref={completion} aria-labelledby="lesson-done-title"
         onCancel={e => { e.preventDefault(); e.stopPropagation(); close() }}>
         <button type="button" className="ghost lesson-exit" onClick={close} aria-label="返回工作台">✕</button>
         <h2 id="lesson-done-title">
@@ -273,15 +293,22 @@ export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save }
           <circle cx="30" cy="30" r="28" fill="#f5c45118" stroke="currentColor" strokeWidth="2" />
           <path d="M17 30l9 9 17-18" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-          空间标注教学结束
+          {inpaint ? '局部修改教学结束' : '空间标注教学结束'}
         </h2>
-        <img src={result} alt="现代简约卧室效果图示例" width="1520" height="853" />
-        <small>预先生成的示例效果 · 学习进度已保存 · 未扣费</small>
+        {inpaint ? <img src={ceilingResult} alt="射灯改为吸顶灯的效果图示例" width="1525" height="859" /> :
+          <img src={result} alt="现代简约卧室效果图示例" width="1520" height="853" />}
+        <small>预先生成的示例效果 · 未扣费 · {inpaint && savingInpaint ? '正在保存学习进度…' :
+          inpaint && inpaintError ? '学习进度未保存' : '学习进度已保存'}</small>
+        {inpaint && inpaintError && <p role="alert">可以继续学习，也可以
+          <button className="secondary" onClick={saveInpaintProgress}>重试保存</button>
+        </p>}
         <div>
-          <button className="secondary" onClick={restart}>再次学习</button>
-          <button onClick={() => { completion.current?.close(); go(-1) }}>继续学习其他教学</button>
+          <button className="secondary" onClick={() => {
+            if (!inpaint) return restart()
+            completion.current?.close(); setAttempt(n => n + 1)
+          }}>再次学习</button>
+          <button onClick={() => { completion.current?.close(); setInpaint(false); go(-1) }}>继续学习其他教学</button>
         </div>
-      </dialog>
-    </>}
+      </dialog>}
   </dialog>
 }

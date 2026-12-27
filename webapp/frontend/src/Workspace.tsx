@@ -122,6 +122,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [guide, setGuide] = useState<number | null>(session.user.guide_status === 'new' ? 0 : null)
   const [helpOpen, setHelpOpen] = useState(false)
   const [lesson, setLesson] = useState(session.user.annotation_lesson ?? 0)
+  const [inpaintDone, setInpaintDone] = useState(!!session.user.inpaint_lesson_done)
   const [introDone, setIntroDone] = useState(session.user.guide_status === 'completed')
   const [railCollapsed, setCollapsed] = useState(false)
   const collapsed = railCollapsed && guide !== 4
@@ -502,14 +503,14 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       onClick={() => { setHint(null); action() }}>
       {name === 'hints' ? <span aria-hidden="true" className={hintsEnabled ? 'hint-icon' : 'hint-icon off'}>文</span> : <Icon name={name} />}
     </button>
-  function toolbar(practice?: { activate: () => void; highlight: boolean }) {
+  function toolbar(practice?: { activate: () => void; highlight: boolean; tool?: string }) {
     const render: typeof tool = practice ? (name, label) => {
-      const active = name === 'annotate'
+      const active = name === (practice.tool ?? 'annotate')
       return <button key={name} type="button" aria-label={label} disabled={!active}
         className={active ? 'tool ' + (practice.highlight ? 'lesson-focus' : 'selected') : 'tool'}
         onClick={active ? practice.activate : undefined}>
         {name === 'hints' ? <span aria-hidden="true" className="hint-icon">文</span> : <Icon name={name} />}
-        {active && practice.highlight && <span className="lesson-arrow" aria-hidden="true">← 点击空间标注</span>}
+        {active && practice.highlight && <span className="lesson-arrow" aria-hidden="true">← 点击{label}</span>}
       </button>
     } : tool
     return (
@@ -707,6 +708,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {helpOpen && <LessonHub introDone={introDone} toolbar={toolbar} checkpoint={lesson}
+      inpaintDone={inpaintDone} finishInpaint={async () => {
+        if (inpaintDone) return
+        await apiRequest('/auth/guide/inpaint', { method: 'POST', csrf })
+        setInpaintDone(true)
+      }}
       close={() => setHelpOpen(false)} intro={() => { setHelpOpen(false); setGuide(0) }}
       save={async checkpoint => {
         if (checkpoint <= lesson) return

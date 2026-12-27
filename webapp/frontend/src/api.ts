@@ -10,6 +10,7 @@ export interface User {
   can_copy_password?: boolean
   guide_status?: 'new' | 'skipped' | 'completed'
   annotation_lesson?: number
+  inpaint_lesson_done?: boolean
 }
 
 export interface Session {
