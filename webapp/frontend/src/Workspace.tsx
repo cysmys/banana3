@@ -105,6 +105,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [annotationSaves, setAnnotationSaves] = useState<Record<string, 'saving' | 'failed'>>({})
   const [toolMode, setToolMode] = useState<Tool>('select')
   const [shape, setShape] = useState<Shape>('rect')
+  const [vertexCount, setVertexCount] = useState(0)
   const [brushSize, setBrushSize] = useState(32)
   const [regionSelection, setRegionSelection] = useState<number[]>([])
   const [recordsTab, setRecordsTab] = useState<Exclude<RecordsTab, 'legacy'> | null>(null)
@@ -508,8 +509,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       <div className="bar-group">
         {asset ? <a className="ghost" href={assetDownloadUrl(asset.id)} download={assetFilename(asset)}><Icon name="export" />导出</a> :
           <button className="ghost" disabled><Icon name="export" />导出</button>}
-        <button className="ghost" disabled={!editor.canUndo} onClick={() => editorHandle.current?.undo()}>撤销</button>
-        <button className="ghost" disabled={!editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
+        <button className="ghost" disabled={!vertexCount && !editor.canUndo} onClick={() => editorHandle.current?.undo()}>撤销</button>
+        <button className="ghost" disabled={!!vertexCount || !editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
         <button className="ghost" onClick={() => setRecordsTab('history')}>历史记录</button>
         <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
         <button className="ghost quota-pill" onClick={() => void refreshQuota(true)} title="点击刷新剩余额度">
@@ -528,7 +529,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     </header>
     <div className={`work-body ${collapsed ? 'history-collapsed' : ''}`}>
       <section className="viewport" aria-label="创作区">
-        <CanvasViewport ref={editorHandle} asset={asset} tool={toolMode} shape={shape}
+        <CanvasViewport ref={editorHandle} asset={asset} tool={toolMode} shape={shape} onVertexCount={setVertexCount}
           uploadReference={uploadReference}
           brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
           onError={setError} regions={analysis}
@@ -556,9 +557,21 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         {hint && <span className="tool-hint" role="tooltip" style={{ left: hint.left, top: hint.top }}>{hint.label}</span>}
         {(toolMode === 'brush' || toolMode === 'eraser' || toolMode === 'annotate') && <div className="tool-options">
           {toolMode === 'annotate' ? <>
-            <label>标注形状 <select value={shape} onChange={e => setShape(e.target.value as Shape)}>
-              <option value="rect">矩形</option><option value="ellipse">椭圆</option><option value="polygon">多边形</option>
-            </select></label><small>{shape === 'polygon' ? '单击添加顶点，双击或右键结束' : '拖动绘制，拖动控制点调整'}</small>
+            <div className="shape-picker" role="group" aria-label="标注形状">
+              {([['rect', '矩形'], ['polygon', '多边形'], ['ellipse', '椭圆']] as const).map(([id, label]) =>
+                <button key={id} type="button" aria-pressed={shape === id} onClick={() => setShape(id)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                    {id === 'rect' ? <rect x="2" y="5" width="20" height="14" rx="1" /> :
+                      id === 'polygon' ? <path d="M3 9 13 2 22 10 17 21 5 18Z" /> :
+                      <ellipse cx="12" cy="12" rx="10" ry="7" />}
+                  </svg>{label}
+                </button>)}
+            </div>
+            {shape === 'polygon' ? <>
+              <small>{vertexCount >= 32 ? '已达 32 点上限' : vertexCount ? '已添加 ' + vertexCount + ' 个顶点' : '单击添加顶点'} · 点起点或右键闭合</small>
+              <button className="secondary vertex-undo" disabled={!vertexCount}
+                onClick={() => editorHandle.current?.undo()}>撤销上一点 <kbd>Backspace</kbd></button>
+            </> : <small>拖动绘制，拖动控制点调整</small>}
           </> : <><label>画笔大小 <input type="range" min="4" max="220" value={brushSize}
             onChange={e => setBrushSize(Number(e.target.value))} /> {brushSize}px</label>
             <button className="secondary" disabled={!editor.hasMask} onClick={() => editorHandle.current?.clearMask()}>清除蒙版</button></>}

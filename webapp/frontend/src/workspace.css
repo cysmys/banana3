@@ -90,6 +90,16 @@
   background: #14171ff2; border: 1px solid #2a3040; border-radius: 12px; font-size: 12px;
 }
 .tool-options { top: 14px; left: var(--canvas-left); }
+.shape-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; min-width: 180px; }
+.workbench .shape-picker button {
+  display: grid; justify-items: center; gap: 4px; padding: 6px; font-size: 12px;
+  color: #bdc9d8; background: #1e2530; border: 1px solid #313b4a; border-radius: 8px;
+}
+.shape-picker svg { width: 22px; height: 22px; }
+.workbench .shape-picker button:hover { color: white; border-color: #758397; }
+.workbench .shape-picker button[aria-pressed=true] { color: var(--accent); border-color: currentColor; background: #f5c45114; }
+.workbench .vertex-undo { display: flex; align-items: center; justify-content: space-between; font-size: 12px; padding: 5px 8px; }
+.vertex-undo kbd { font-size: 11px; color: #aab8c8; }
 .tool-options label { display: flex; align-items: center; gap: 6px; }
 .tool-options input[type=range] { width: 90px; padding: 0; }
 .tool-options small, .analysis-panel label { color: #aab8c8; }
