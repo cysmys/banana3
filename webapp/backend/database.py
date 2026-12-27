@@ -171,6 +171,14 @@ MIGRATIONS = (
     (
         "ALTER TABLE users ADD COLUMN issued_password BLOB",
     ),
+    (
+        """ALTER TABLE credit_settings ADD COLUMN low_quota_cents INTEGER NOT NULL DEFAULT 2000
+            CHECK(low_quota_cents BETWEEN 0 AND 100000000)""",
+    ),
+    (
+        """ALTER TABLE users ADD COLUMN guide_status TEXT NOT NULL DEFAULT 'new'
+            CHECK(guide_status IN ('new','skipped','completed'))""",
+    ),
 )
 
 

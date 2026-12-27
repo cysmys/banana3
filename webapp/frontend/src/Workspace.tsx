@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
+import { WorkspaceGuide } from './WorkspaceGuide'
 import { CameraViewDialog } from './CameraViewDialog'
 import { LayoutPreview, type PreviewData } from './LayoutPreview'
 import { emptyEditor, type Annotation, type EditorState, type Shape } from './editor'
 import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialog'
-import { SettingsDialog, quotaLabel, type Quota } from './SettingsDialog'
+import { quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
 import { assetDownloadUrl, assetFilename, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
   type Asset, type CameraView, type Job, type JobInput, type Mode } from './workspaceApi'
@@ -57,6 +58,7 @@ const paths: Record<string, string> = {
   edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
   camera: 'M7 7l2-3h6l2 3h4v12H3V7z M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
   upscale: 'M4 10V4h6 M14 4h6v6 M4 14v6h6 M20 14v6h-6',
+  help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.4 2.65Q12 12.4 12 14 M12 17h.01',
 }
 function Icon({ name }: { name: string }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
@@ -106,7 +108,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [brushSize, setBrushSize] = useState(32)
   const [regionSelection, setRegionSelection] = useState<number[]>([])
   const [recordsTab, setRecordsTab] = useState<Exclude<RecordsTab, 'legacy'> | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [quota, setQuota] = useState<Quota | null>(null)
   const [quotaNotice, setQuotaNotice] = useState(false)
   const warned = useRef(false)
@@ -115,7 +116,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [pollError, setPollError] = useState('')
   const [busy, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
+  const [guide, setGuide] = useState<number | null>(session.user.guide_status === 'new' ? 0 : null)
+  const [railCollapsed, setCollapsed] = useState(false)
+  const collapsed = railCollapsed && guide !== 4
   const [thumbSize, setThumbSize] = useState<'small' | 'medium' | 'large'>('medium')
   const [pending, setPending] = useState<string | null>(() => readPending(session.user.id))
   const fileInput = useRef<HTMLInputElement>(null)
@@ -157,14 +160,13 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }, [])
   const refreshQuota = useCallback(async (force = false) => {
     try {
-      const [q, pref] = await Promise.all([
-        apiRequest<Quota>(force ? '/quota?refresh=true' : '/quota', { authenticated: true }),
-        apiRequest<{ low_quota_cny: string }>('/preferences', { authenticated: true }),
-      ])
+      const q = await apiRequest<Quota>(force ? '/quota?refresh=true' : '/quota', { authenticated: true })
       if (!mounted.current) return
       setQuota(q)
-      const threshold = Number(pref.low_quota_cny)
-      if (!warned.current && q.status === 'ok' && q.cny !== null && threshold > 0 && Number(q.cny) < threshold) {
+      const threshold = Number(q.low_quota_cny)
+      const low = q.status === 'ok' && q.cny !== null && threshold > 0 && Number(q.cny) < threshold
+      if (!low) setQuotaNotice(false)
+      if (!warned.current && low) {
         warned.current = true; setQuotaNotice(true)
       }
     } catch {
@@ -181,10 +183,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const completedCredits = jobs.filter(job => job.status === 'succeeded' && job.mode !== 'analyze').map(job => job.id).sort().join(',')
   useEffect(() => { if (completedCredits) void refreshQuota() }, [completedCredits, refreshQuota])
   useEffect(() => {
-    if (!quotaNotice) return
+    if (!quotaNotice || guide !== null) return
     const timer = window.setTimeout(() => setQuotaNotice(false), 10000)
     return () => window.clearTimeout(timer)
-  }, [quotaNotice])
+  }, [quotaNotice, guide])
   function persistAnnotations(assetId: string, annotations: Annotation[]) {
     annotationDrafts.current.set(assetId, annotations)
     setAnnotationSaves(current => ({ ...current, [assetId]: 'saving' }))
@@ -264,7 +266,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
 
   useEffect(() => {
     mounted.current = true
-    let stopped = false, fetching = false, first = true
+    let stopped = false, fetching = false
     async function refresh() {
       if (fetching) return
       fetching = true
@@ -274,11 +276,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         const combined = [...active, ...recent.filter(job => !active.some(item => item.id === job.id))]
           .sort((a, b) => b.created_at - a.created_at)
         setJobs(combined); setPollError('')
-        if (first) {
-          first = false
-          const result = combined.find(job => job.status === 'succeeded' && job.results.length)
-          if (result) setAsset(current => current ?? result.results[0])
-        }
         if (autoSelect.current) {
           const selected = combined.find(job => job.id === autoSelect.current)
           if (selected && !isActive(selected)) {
@@ -504,7 +501,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
       <div className="bar-group">
         <button className="ghost" onClick={() => clearCanvas(true)}><Icon name="new" />新建画布</button>
-        <button className="ghost" disabled={uploading} onClick={() => fileInput.current?.click()}><Icon name="open" />{uploading ? '正在处理图片…' : '打开图片'}</button>
+        <button className="ghost" data-guide="open" disabled={uploading} onClick={() => fileInput.current?.click()}><Icon name="open" />{uploading ? '正在处理图片…' : '打开图片'}</button>
         <button className="ghost" disabled={!asset} onClick={() => clearCanvas()}><Icon name="clear" />清空画布</button>
       </div>
       <div className="bar-spacer" />
@@ -515,9 +512,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <button className="ghost" disabled={!editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
         <button className="ghost" onClick={() => setRecordsTab('history')}>历史记录</button>
         <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
-        <button className="ghost quota-pill" onClick={() => setSettingsOpen(true)} title="个人剩余额度">
+        <button className="ghost quota-pill" onClick={() => void refreshQuota(true)} title="点击刷新剩余额度">
           剩余额度：{quotaLabel(quota)}</button>
-        <button className="ghost" onClick={() => setSettingsOpen(true)}>设置</button>
+        <button className="ghost guide-help" aria-label="新手引导" title="重新查看新手引导" onClick={() => setGuide(0)}><Icon name="help" /></button>
         <details className="account-menu"><summary>设置 · {session.user.username}</summary>
           <div className="account-pop">
             <button className="secondary" onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); onPanel('password') }}>修改密码</button>
@@ -681,15 +678,19 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         if (stylePicker === 'prompt') setPromptStyle(style)
         else void generate(style)
       }} />}
-    {settingsOpen && <SettingsDialog session={session} quota={quota} onClose={() => setSettingsOpen(false)}
-      onSaved={() => void refreshQuota()} onRefresh={() => void refreshQuota(true)} />}
     {preview && preview.body.source_asset_id === asset?.id && <LayoutPreview data={preview.data}
       disabled={generating || uploading || !!pending || insufficientQuota} close={() => setPreview(null)}
       send={() => { setPreview(null); void queue(preview.body) }} />}
     {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
-    {quotaNotice && <div className="quota-notice" role="status">
-      <span>剩余额度 {quotaLabel(quota)}，已低于个人提醒阈值。</span>
+    {guide !== null && <WorkspaceGuide step={guide} onStep={setGuide} onFinish={(status, password) => {
+      setGuide(null)
+      if (password) onPanel('password')
+      void apiRequest('/auth/guide', { method: 'POST', csrf, body: { status } })
+        .catch(() => { if (mounted.current) setError('引导状态未保存，下次登录可能再次显示。可通过右上角问号重试。') })
+    }} />}
+    {quotaNotice && guide === null && <div className="quota-notice" role="status">
+      <span>剩余额度 {quotaLabel(quota)}，请及时充值。</span>
       <button className="secondary" aria-label="关闭额度提醒" onClick={() => setQuotaNotice(false)}>关闭</button>
     </div>}
   </div>

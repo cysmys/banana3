@@ -159,6 +159,29 @@ def test_password_change_rotates_sessions(auth_app, bootstrap_password):
         assert login(client, "admin", new_password).status_code == 200
 
 
+def test_workspace_guide_is_account_scoped(auth_app, bootstrap_password):
+    with TestClient(auth_app) as admin, TestClient(auth_app) as client:
+        ah = headers(admin_login(admin, bootstrap_password))
+        url = "/api/auth/guide"
+        assert admin.post(url, headers=ah, json={"status": "completed"}).status_code == 403
+        password = secrets.token_urlsafe(20)
+        for username in ("guide_one", "guide_two"):
+            assert admin.post("/api/admin/users", headers=ah, json={
+                "username": username, "password": password}).status_code == 201
+        initial = login(client, "guide_one", password).json()
+        assert initial["user"]["guide_status"] == "new"
+        assert client.post(url, headers=ORIGIN, json={"status": "completed"}).status_code == 403
+        assert client.post(url, headers=headers(initial), json={"status": "completed", "user_id": "other"}).status_code == 422
+        assert client.post(url, headers=headers(initial), json={"status": "skipped"}).status_code == 200
+        assert client.get("/api/auth/session").json()["user"]["guide_status"] == "skipped"
+        assert login(client, "guide_two", password).json()["user"]["guide_status"] == "new"
+        again = login(client, "guide_one", password).json()
+        assert again["user"]["guide_status"] == "skipped"
+        for status in ("completed", "skipped"):
+            assert client.post(url, headers=headers(again), json={"status": status}).status_code == 200
+        assert login(client, "guide_one", password).json()["user"]["guide_status"] == "completed"
+
+
 def test_rate_limit(auth_app):
     with TestClient(auth_app) as client:
         for _ in range(5):

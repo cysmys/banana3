@@ -45,6 +45,7 @@ def digest(value: str) -> str:
 
 def public_user(row: sqlite3.Row) -> dict:
     return {"id": row["id"], "username": row["username"], "role": row["role"],
+            "guide_status": row["guide_status"],
             "enabled": bool(row["enabled"]), "created_at": row["created_at"], "admin_note": row["admin_note"]}
 
 
@@ -157,6 +158,14 @@ class AuthService:
             self._authorize(conn, actor)
             if actor.user_id != owner_id:
                 raise AuthError(404, "resource_not_found", "资源不存在")
+
+    def finish_guide(self, actor: SessionUser, status: str) -> None:
+        with self.db.transaction() as conn:
+            self._authorize(conn, actor)
+            if actor.user["role"] != "user":
+                raise AuthError(403, "user_only", "仅工作台用户可保存引导状态")
+            conn.execute("""UPDATE users SET guide_status=? WHERE id=? AND guide_status!='completed'""",
+                         (status, actor.user_id))
 
     def logout(self, actor: SessionUser) -> None:
         with self.db.transaction() as conn:

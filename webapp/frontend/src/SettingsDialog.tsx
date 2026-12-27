@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { apiRequest, type Session } from './api'
 import './records.css'
 
-export interface Quota { status: string; cny: string | null; available_cny?: string; price_cny?: string }
+export interface Quota { status: string; cny: string | null; available_cny?: string; price_cny?: string; low_quota_cny?: string }
 interface Provider {
   base_url: string; model: string; vision_model: string; has_key: boolean; key_source: string; can_store_key: boolean
 }
@@ -14,24 +14,8 @@ export function quotaLabel(q: Quota | null) {
   return q.status === 'unconfigured' ? '未配置' : '未知'
 }
 
-type SettingsProps = { session: Session; quota?: Quota | null; onSaved?: () => void; onRefresh?: () => void }
-
-export function SettingsDialog({ onClose, ...props }: SettingsProps & { onClose: () => void }) {
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', close)
-    return () => window.removeEventListener('keydown', close)
-  }, [onClose])
-  return <div className="records-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-    <section className="records-dialog settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
-      <header><h2>设置</h2><button className="secondary" onClick={onClose} autoFocus>关闭</button></header>
-      <PreferenceForm {...props} />
-    </section>
-  </div>
-}
-
-export function PreferenceForm({ session, quota, onSaved, onRefresh }: SettingsProps) {
-  const [threshold, setThreshold] = useState('20.00')
+function QuotaReminderForm({ session }: { session: Session }) {
+  const [threshold, setThreshold] = useState('')
   const [preferencesLoaded, setPreferencesLoaded] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -49,17 +33,16 @@ export function PreferenceForm({ session, quota, onSaved, onRefresh }: SettingsP
     try {
       const p = await apiRequest<{ low_quota_cny: string }>('/preferences', { method: 'PATCH', csrf,
         body: { low_quota_cny: threshold } })
-      setThreshold(p.low_quota_cny); setNotice('个人偏好已保存。'); onSaved?.()
+      setThreshold(p.low_quota_cny); setNotice('已保存，所有用户下次刷新余额时生效。')
     } catch (e) { setError(failure(e)) } finally { setBusy(false) }
   }
   return <form onSubmit={e => { e.preventDefault(); void saveBasic() }}>
-    <label>低额度提醒阈值（元）<input type="number" min="0" max="1000000" step="0.01" required
+    <label>低额度提醒金额（元）<input type="number" min="0" max="1000000" step="0.01" required disabled={busy || !preferencesLoaded}
       value={threshold} onChange={e => setThreshold(e.target.value)} /></label>
-    <p className="muted">设为 0 可关闭个人提醒。{quota && `个人剩余额度 ${quotaLabel(quota)}。`}</p>
+    <small className="muted">所有用户的余额低于此金额时收到提醒。设为 0 关闭提醒，不影响生图扣费。</small>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="success" role="status">{notice}</p>}
-    <div className="actions"><button disabled={busy || !preferencesLoaded}>保存个人偏好</button>
-      {quota && <button type="button" className="secondary" onClick={onRefresh}>刷新额度</button>}</div>
+    <div className="actions"><button disabled={busy || !preferencesLoaded}>保存提醒金额</button></div>
   </form>
 }
 
@@ -127,6 +110,7 @@ export function AdminServiceSettings({ session, section }: { session: Session; s
           <label>每次成功生图费用（元）<input type="number" min="0.01" max="1000000" step="0.01" required value={price} onChange={e => setPrice(e.target.value)} /></label>
           <div className="actions"><button disabled={busy}>保存生图费用</button></div>
         </form>}
+      {section === 'billing' && <QuotaReminderForm session={session} />}
       {section === 'provider' && provider && <form onSubmit={e => { e.preventDefault(); void saveProvider() }}>
         <label>Base URL<input type="url" value={base} maxLength={512} onChange={e => setBase(e.target.value)} placeholder="https://example.com/v1" /></label>
         <label>API Key<input type="password" autoComplete="new-password" value={key} maxLength={1024}

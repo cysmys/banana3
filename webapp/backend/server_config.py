@@ -1,9 +1,8 @@
-"""Encrypted server provider settings and per-user preferences."""
+"""Encrypted server provider settings."""
 
 import os
 import time
 from dataclasses import replace
-from decimal import Decimal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -123,19 +122,3 @@ class ServerConfig:
                 encrypted_key=excluded.encrypted_key, updated_at=excluded.updated_at""",
                 (base, model, vision_model, source, encrypted, int(time.time())))
         return self.view()
-
-
-def preference(db, user_id: str) -> str:
-    with db.connection() as conn:
-        row = conn.execute("SELECT low_quota_cny FROM user_preferences WHERE user_id=?", (user_id,)).fetchone()
-    return row[0] if row else "20.00"
-
-
-def set_preference(db, user_id: str, value: Decimal) -> str:
-    if not value.is_finite() or value < 0 or value > 1_000_000 or value.as_tuple().exponent < -2:
-        raise ServiceError(400, "invalid_threshold", "阈值须为 0 至 1000000 元，最多两位小数")
-    text = format(value.quantize(Decimal("0.01")), "f")
-    with db.transaction() as conn:
-        conn.execute("""INSERT INTO user_preferences VALUES (?,?) ON CONFLICT(user_id)
-            DO UPDATE SET low_quota_cny=excluded.low_quota_cny""", (user_id, text))
-    return text

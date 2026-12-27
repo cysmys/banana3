@@ -8,6 +8,7 @@ export interface User {
   created_at: number
   has_api_key?: boolean
   can_copy_password?: boolean
+  guide_status?: 'new' | 'skipped' | 'completed'
 }
 
 export interface Session {

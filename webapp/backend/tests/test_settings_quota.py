@@ -145,6 +145,7 @@ def test_permissions_encryption_preferences_and_dynamic_config(settings_app, boo
         assert not ServerConfig(db, GenerationSettings(), Fernet.generate_key().decode()).current().api_key
         changed = {**body, "base_url": "https://other.invalid", "api_key": None}
         assert admin.patch("/api/admin/provider", headers=headers, json=changed).status_code == 400
+        assert admin.patch("/api/preferences", headers=ORIGIN, json={"low_quota_cny": "3.25"}).status_code == 403
         assert admin.patch("/api/preferences", headers=headers, json={"low_quota_cny": "3.25"}).status_code == 200
         assert admin.patch("/api/preferences", headers=headers, json={"low_quota_cny": "1.234"}).status_code == 400
         assert admin.patch("/api/preferences", headers=headers, json={"low_quota_cny": -1}).status_code == 422
@@ -152,7 +153,15 @@ def test_permissions_encryption_preferences_and_dynamic_config(settings_app, boo
         assert admin.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password}).status_code == 201
         with TestClient(settings_app) as user:
             uh = login(user, "artist", password)
-            assert user.get("/api/preferences").json()["low_quota_cny"] == "20.00"
+            with db.transaction() as conn:
+                conn.execute("INSERT INTO user_preferences SELECT id,'99.00' FROM users WHERE username='artist'")
+            assert user.get("/api/preferences").json()["low_quota_cny"] == "3.25"
+            assert user.patch("/api/preferences", headers=uh, json={"low_quota_cny": "2"}).status_code == 403
+            assert user.get("/api/quota").json()["low_quota_cny"] == "3.25"
+            assert admin.patch("/api/preferences", headers=headers, json={"low_quota_cny": 0}).status_code == 200
+            assert user.get("/api/quota").json()["low_quota_cny"] == "0.00"
+            with db.connection() as conn:
+                assert conn.execute("SELECT low_quota_cny FROM user_preferences").fetchone()[0] == "99.00"
             assert user.get("/api/admin/provider").status_code == 403
             assert user.patch("/api/admin/provider", headers=uh, json=body).status_code == 403
             assert user.get("/api/admin/quota").status_code == 403
@@ -168,7 +177,8 @@ def test_permissions_encryption_preferences_and_dynamic_config(settings_app, boo
         monkeypatch.setattr(QuotaService, "get_json", staticmethod(fake_get))
         assert admin.post("/api/admin/provider/check", headers=headers).json()["model_listed"] is True
         q = admin.get("/api/quota").json()
-        assert q == {"status": "ok", "cny": "20.00", "available_cny": "20.00", "price_cny": "0.40"}
+        assert q == {"status": "ok", "cny": "20.00", "available_cny": "20.00", "price_cny": "0.40",
+                     "low_quota_cny": "0.00"}
         admin.get("/api/quota")
         assert len(calls) == 1  # Only the explicit provider connection check uses HTTP.
         assert settings_app.state.jobs.settings.model == "image-model"

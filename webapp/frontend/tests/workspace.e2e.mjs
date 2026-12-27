@@ -16,7 +16,7 @@ if (!browserPath) throw new Error('Set NB_TEST_BROWSER to a Chrome/Chromium exec
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
 const admin = { id: randomUUID(), username: 'admin', role: 'admin', enabled: true, created_at: 1 }
-const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1 }
+const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1, guide_status: 'new' }
 const assets = new Map(), assetData = new Map(), jobs = new Map(), keys = new Map()
 const savedAnnotations = new Map()
 const imageRequests = new Map()
@@ -51,6 +51,12 @@ const api = httpServer(async (req, res) => {
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
   if (!role) return json(res, 401, { error: { code: 'unauthenticated' } })
   if (path === '/api/auth/session') return json(res, 200, { user: role === 'admin' ? admin : user, csrf_token: 'mock-csrf' })
+  if (path === '/api/auth/guide') {
+    assert.equal(role, 'user')
+    assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
+    if (user.guide_status !== 'completed') user.guide_status = JSON.parse(body).status
+    return json(res, 200, { ok: true })
+  }
   const styleRoute = path.match(/^\/api\/(admin\/)?styles\/(prompt|preset)(?:\/(\d+))?$/)
   if (styleRoute) {
     const [, adminOnly, kind, index] = styleRoute
@@ -113,7 +119,7 @@ const api = httpServer(async (req, res) => {
     return json(res, 200, { template: cameraTemplate })
   }
   if (path === '/api/admin/credits/price') return json(res, 200, { price_cny: '0.40' })
-  if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56' })
+  if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56', low_quota_cny: threshold })
   if (path === '/api/preferences') {
     if (req.method === 'PATCH') threshold = Number(JSON.parse(body).low_quota_cny).toFixed(2)
     return json(res, 200, { low_quota_cny: threshold })
@@ -287,6 +293,10 @@ try {
   await navigation.getByRole('button', { name: '计费设置' }).click()
   await adminPage.getByLabel('每次成功生图费用（元）').waitFor()
   assert.equal(Number(await adminPage.getByLabel('每次成功生图费用（元）').inputValue()), .4)
+  await adminPage.getByLabel('低额度提醒金额（元）').fill('10')
+  await adminPage.getByRole('button', { name: '保存提醒金额' }).click()
+  await adminPage.getByText('已保存，所有用户下次刷新余额时生效。').waitFor()
+  assert.equal(threshold, '10.00')
   await navigation.getByRole('button', { name: '生成风格库' }).click()
   await adminPage.getByRole('button', { name: '编辑 测试风格' }).click()
   await adminPage.getByLabel('风格提示词').fill('更新后的生成提示词')
@@ -301,8 +311,7 @@ try {
   await adminPage.getByRole('button', { name: '保存风格' }).click()
   await adminPage.getByText('风格已新增。').waitFor()
   assert.equal(styleCatalogs.preset[1].has_preview, true)
-  await navigation.getByRole('button', { name: '个人偏好' }).click()
-  await adminPage.getByRole('button', { name: '保存个人偏好' }).waitFor()
+  assert.equal(await navigation.getByRole('button', { name: '个人偏好' }).count(), 0)
   await navigation.getByRole('button', { name: '修改密码' }).click()
   await adminPage.getByLabel('当前密码').waitFor()
   await navigation.getByRole('button', { name: '桌面数据导入' }).click()
@@ -320,6 +329,28 @@ try {
   await page.getByLabel('账号').fill('user001')
   await page.getByLabel('密码').fill('test-only-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
+  const guide = page.locator('.workspace-guide')
+  const guideButton = name => guide.getByRole('button', { name })
+  const help = page.getByRole('button', { name: '新手引导' })
+  await guide.getByText('欢迎使用 AI效果图创作工作台').waitFor()
+  await guideButton('开始体验').click()
+  for (const title of ['认识左侧工具栏', '从一张毛坯图开始', '描述你想要的效果', '在最近任务里接着创作', '设置自己的登录密码']) {
+    await guide.getByRole('heading', { name: title }).waitFor()
+    const [card, ring] = await Promise.all([guide.locator('.guide-card').boundingBox(), guide.locator('.guide-spot').boundingBox()])
+    assert.ok(await guide.locator('.guide-spot').evaluate(el => {
+      const halo = getComputedStyle(el, '::after')
+      return getComputedStyle(el).animationName === 'none' && halo.boxShadow !== 'none' &&
+        (matchMedia('(prefers-reduced-motion: reduce)').matches || halo.animationName === 'guide-glow')
+    }), title)
+    assert.ok(card.x + card.width <= ring.x || ring.x + ring.width <= card.x ||
+      card.y + card.height <= ring.y || ring.y + ring.height <= card.y, title)
+    if (title !== '设置自己的登录密码') await guideButton('下一步').click()
+  }
+  assert.equal(await page.locator('.account-menu').evaluate(el => el.open), true)
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/auth/guide')), guideButton('完成引导').click()])
+  assert.equal(user.guide_status, 'completed')
+  assert.equal(await page.locator('.account-menu').evaluate(el => el.open), false)
+  assert.equal(submitted, 0)
   await page.getByRole('heading', { name: 'AI效果图创作工作台' }).waitFor()
   await page.getByRole('button', { name: '关闭额度提醒' }).waitFor()
   const rail = page.getByRole('complementary', { name: '最近任务' })
@@ -354,6 +385,13 @@ try {
   const expandedWidth = (await canvas.boundingBox()).width
   await rail.getByRole('button', { name: '折叠任务栏' }).click()
   assert.ok((await canvas.boundingBox()).width > expandedWidth)
+  await help.click()
+  await guideButton('开始体验').click()
+  for (let i = 0; i < 3; i++) await guideButton('下一步').click()
+  assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'true')
+  await page.keyboard.press('Escape')
+  await guide.waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'false')
   await rail.getByRole('button', { name: '展开任务栏' }).click()
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.getByRole('button', { name: '关闭额度提醒' }).waitFor({ state: 'hidden', timeout: 15000 })
@@ -367,13 +405,11 @@ try {
   await toolHint.waitFor({ timeout: 500 })
   await page.getByRole('button', { name: '关闭额度提醒' }).click()
   await page.getByRole('button', { name: '剩余额度：¥2.56' }).waitFor()
-  await page.getByRole('button', { name: '设置', exact: true }).click()
-  const settings = page.getByRole('dialog', { name: '设置' })
-  await settings.getByLabel('低额度提醒阈值（元）').fill('10')
-  await settings.getByRole('button', { name: '保存个人偏好' }).click()
-  await settings.getByText('个人偏好已保存。').waitFor()
-  assert.equal(await settings.getByLabel('API Key').count(), 0)
-  await settings.getByRole('button', { name: '关闭' }).click()
+  assert.equal(await page.getByRole('button', { name: '设置', exact: true }).count(), 0)
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/quota?refresh=true')),
+    page.getByRole('button', { name: '剩余额度：¥2.56' }).click()])
+  assert.equal(await page.getByRole('dialog', { name: '设置' }).count(), 0)
+  assert.equal(await page.getByLabel('低额度提醒金额（元）').count(), 0)
   assert.equal(await page.getByRole('button', { name: '关闭额度提醒' }).count(), 0)
   const preparation = await page.evaluate(async () => {
     const { preparePhoto } = await import('/src/photoUpload.ts')
@@ -610,6 +646,9 @@ try {
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   assert.match(await page.getByAltText('当前画布图片').getAttribute('src'), new RegExp(annotationSource.id))
   await page.reload()
+  await sourceThumb.waitFor()
+  assert.equal(await page.locator('.canvas-image').count(), 0)
+  assert.equal(await guide.count(), 0)
   await sourceThumb.click()
   await page.locator('.annotation-layer text').filter({ hasText: '沙发' }).waitFor()
   await page.getByLabel('提示词', { exact: true }).fill('')
@@ -657,10 +696,10 @@ try {
   await page.mouse.click(...await imagePoint(.43, .55))
   await calibration.waitFor()
   assert.equal(await page.locator('[data-face]').count(), 0)
-  const guide = await calibration.locator('[data-corner="4"]').boundingBox()
-  await page.mouse.move(guide.x + guide.width/2, guide.y + guide.height/2)
+  const calibrationHandle = await calibration.locator('[data-corner="4"]').boundingBox()
+  await page.mouse.move(calibrationHandle.x + calibrationHandle.width/2, calibrationHandle.y + calibrationHandle.height/2)
   await page.mouse.down()
-  await page.mouse.move(guide.x + 4*guide.width, guide.y - 7*guide.height)
+  await page.mouse.move(calibrationHandle.x + 4*calibrationHandle.width, calibrationHandle.y - 7*calibrationHandle.height)
   await page.mouse.up()
   assert.equal(await calibration.getByText('确认透视校准').isDisabled(), true)
   await calibration.getByText('重置校准点').click()
@@ -763,6 +802,17 @@ try {
   await usageDialog.getByRole('button', { name: '关闭' }).click()
   await page.setViewportSize({ width: 390, height: 740 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  await help.click()
+  await guideButton('开始体验').click()
+  for (let i = 0; i < 5; i++) {
+    const card = await guide.locator('.guide-card').boundingBox()
+    assert.ok(card.x >= 0 && card.x + card.width <= 390 && card.y >= 0 && card.y + card.height <= 740)
+    if (i < 4) await guideButton('下一步').click()
+  }
+  await guideButton('立即修改密码').click()
+  await page.getByRole('heading', { name: '修改密码' }).waitFor()
+  await page.getByRole('button', { name: '返回工作台' }).click()
+  assert.equal(submitted, 7)
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '新建画布' }).click()
   await page.locator('textarea').fill('模拟提交异常')

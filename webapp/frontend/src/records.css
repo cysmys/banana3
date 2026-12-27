@@ -28,10 +28,6 @@
 .usage-table { overflow: auto; }
 .usage-table table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
 .usage-table th, .usage-table td { padding: 8px; border-bottom: 1px solid #303747; white-space: nowrap; }
-.settings-dialog { width: min(560px, 100%); }
-.settings-dialog form { display: grid; gap: 12px; }
-.settings-dialog form label { flex-wrap: wrap; }
-.settings-dialog form label input:not([type=checkbox]) { flex: 1; min-width: 140px; }
 .quota-notice {
   position: fixed; z-index: 15; top: 58px; right: 14px; max-width: min(340px, 90vw);
   display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: #f5c451;

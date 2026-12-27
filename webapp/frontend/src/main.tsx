@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { apiRequest, ApiError, type Session, type User } from './api'
 import { Workspace } from './Workspace'
 import { CreditPanel } from './CreditPanel'
-import { AdminServiceSettings, PreferenceForm } from './SettingsDialog'
+import { AdminServiceSettings } from './SettingsDialog'
 import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
@@ -232,7 +232,7 @@ const adminSections = {
   promptStyles: '生成风格库', presetStyles: '转换风格库',
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
-  preferences: '个人偏好', password: '修改密码', legacy: '桌面数据导入',
+  password: '修改密码', legacy: '桌面数据导入',
 } as const
 type AdminSection = keyof typeof adminSections
 
@@ -261,8 +261,6 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
             {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} />}
             {(section === 'provider' || section === 'billing') &&
               <AdminServiceSettings key={section} session={session} section={section} />}
-            {section === 'preferences' &&
-              <PreferenceForm session={session} />}
             {(section === 'promptStyles' || section === 'presetStyles') &&
               <StyleAdmin key={section} kind={section === 'promptStyles' ? 'prompt' : 'preset'} session={session} />}
             {(section === 'cameraPrompt' || section === 'layoutPrompt') &&
@@ -313,7 +311,6 @@ function Workbench() {
       {session && <div className="actions">
         <span>{session.user.username}</span>
         <button className="secondary" onClick={() => setPanel(null)}>返回工作台</button>
-        <button className="secondary" onClick={() => setPanel(panel === 'password' ? null : 'password')}>修改密码</button>
         <button className="secondary" onClick={() => void logout().catch(error => setError(message(error)))}>退出</button>
       </div>}
     </header>

@@ -1,4 +1,4 @@
-"""Authenticated preferences and administrator-only provider configuration."""
+"""Authenticated quota and administrator-only billing and provider configuration."""
 
 from datetime import date
 from decimal import Decimal
@@ -9,11 +9,10 @@ from fastapi import APIRouter, Depends, Request, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from webapp.backend.auth import SessionUser
-from webapp.backend.auth_routes import admin_mutation, admin_session, current_session, mutation_session
+from webapp.backend.auth_routes import admin_mutation, admin_session, current_session
 from webapp.backend.camera_settings import camera_prompt, save_camera_prompt
 from webapp.backend.layout import layout_prompt
 from webapp.backend.errors import ServiceError
-from webapp.backend.server_config import preference, set_preference
 from webapp.backend import credits
 
 router = APIRouter(prefix="/api")
@@ -49,12 +48,18 @@ class ProviderBody(BaseModel):
 
 @router.get("/preferences")
 def get_preferences(request: Request, actor: SessionUser = Depends(current_session)):
-    return {"low_quota_cny": preference(request.app.state.assets.db, actor.user_id)}
+    # Older workspaces still read the threshold from this endpoint.
+    with request.app.state.assets.db.connection() as conn:
+        value = conn.execute("SELECT low_quota_cents FROM credit_settings WHERE id=1").fetchone()[0]
+    return {"low_quota_cny": credits.money(value)}
 
 
 @router.patch("/preferences")
-def save_preferences(body: PreferenceBody, request: Request, actor: SessionUser = Depends(mutation_session)):
-    return {"low_quota_cny": set_preference(request.app.state.assets.db, actor.user_id, body.low_quota_cny)}
+def save_preferences(body: PreferenceBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    value = 0 if body.low_quota_cny == 0 else credits.cents(body.low_quota_cny)
+    with request.app.state.assets.db.transaction() as conn:
+        conn.execute("UPDATE credit_settings SET low_quota_cents=? WHERE id=1", (value,))
+    return {"low_quota_cny": credits.money(value)}
 
 
 @router.get("/admin/provider")

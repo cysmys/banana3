@@ -1,13 +1,20 @@
 """HTTP adapters for authentication and administrator operations."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from webapp.backend.auth import AuthError, AuthService, SessionUser
 from webapp.backend.settings import WebSettings
 
 COOKIE = "nb_session"
 router = APIRouter(prefix="/api")
+
+
+class GuideStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["skipped", "completed"]
 
 
 class LoginBody(BaseModel):
@@ -89,6 +96,13 @@ def login(body: LoginBody, request: Request, response: Response, auth: AuthServi
 @router.get("/auth/session")
 def session(actor: SessionUser = Depends(current_session)):
     return {"user": actor.user, "csrf_token": actor.csrf_token}
+
+
+@router.post("/auth/guide")
+def finish_guide(body: GuideStatus, actor: SessionUser = Depends(mutation_session),
+                 auth: AuthService = Depends(service)):
+    auth.finish_guide(actor, body.status)
+    return {"ok": True}
 
 
 @router.post("/auth/logout")

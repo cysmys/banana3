@@ -110,7 +110,9 @@ def available(conn, user_id: str) -> tuple[int, int]:
 def wallet(db, user_id: str) -> dict:
     with db.connection() as conn:
         balance, free = available(conn, user_id)
-        return {"status": "ok", "cny": money(balance), "available_cny": money(free), "price_cny": money(price(conn))}
+        cost, threshold = conn.execute("SELECT price_cents,low_quota_cents FROM credit_settings WHERE id=1").fetchone()
+        return {"status": "ok", "cny": money(balance), "available_cny": money(free),
+                "price_cny": money(cost), "low_quota_cny": money(threshold)}
 
 
 def reserve(conn, user_id: str, job_id: str):

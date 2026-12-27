@@ -1,0 +1,66 @@
+.workbench .guide-help { padding: 7px; border-radius: 50%; color: #d9e3ef; }
+.workbench .guide-help svg { width: 20px; height: 20px; }
+.workbench .workbar .bar-group { flex-wrap: wrap; }
+.workspace-guide {
+  position: fixed; inset: 0; margin: 0; padding: 0; width: 100%; height: 100%;
+  max-width: none; max-height: none; border: none; overflow: hidden; background: transparent;
+  color: #edf2fa; overscroll-behavior: contain;
+}
+.workspace-guide::backdrop { background: transparent; }
+.workspace-guide.welcome::backdrop { background: #05070bbb; backdrop-filter: blur(4px); }
+.workspace-guide[open].welcome { display: grid; place-items: center; }
+.guide-spot {
+  position: fixed; border-radius: 14px; border: 2px solid var(--accent);
+  box-shadow: 0 0 0 150vmax #020509b8;
+}
+/* Keep the page dimmer static. Only the local halo should pulse. */
+.guide-spot::after {
+  content: ""; position: absolute; inset: -2px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 14px 2px #ffca5380, inset 0 0 8px #ffca5333;
+  animation: guide-glow 1.5s ease-in-out infinite alternate;
+}
+.guide-card {
+  position: fixed; width: min(342px, calc(100vw - 86px)); max-height: calc(100dvh - 24px); overflow: auto;
+  padding: 22px; border-radius: 18px; border: 1px solid #414958; outline: none;
+  background: linear-gradient(150deg, #202733, #141922 70%); box-shadow: 0 20px 68px #0009;
+  animation: guide-enter .18s ease-out;
+}
+.guide-card h2 { font-size: 20px; line-height: 1.4; margin: 14px 0 8px; }
+.guide-card p { margin: 0; color: #c0cbd9; font-size: 14px; line-height: 1.75; }
+.guide-progress, .guide-actions { display: flex; align-items: center; gap: 5px; }
+.guide-progress { color: var(--accent); font-size: 13px; font-weight: 600; }
+.guide-progress span { margin-right: 6px; }
+.guide-progress i { height: 3px; width: 16px; background: #46505e; border-radius: 5px; }
+.guide-progress .lit { background: currentColor; }
+.guide-actions { margin-top: 20px; justify-content: space-between; flex-wrap: wrap; }
+.workbench .guide-card button { font-size: 14px; padding: 9px 12px; font-weight: 600; }
+.workbench .guide-card .guide-skip { background: transparent; color: #b4bfce; padding-inline: 3px; }
+.workbench .guide-card .guide-skip:hover { color: white; }
+.workbench .guide-progress .guide-skip { margin-left: auto; padding-block: 4px; font-size: 13px; }
+.guide-example, .guide-drop { padding: 12px; margin-top: 12px; border-radius: 10px; color: #f1d490; background: #11161e; font-size: 13px; line-height: 1.6; }
+.guide-drop { display: flex; justify-content: center; align-items: center; gap: 8px; border: 1px dashed #8e7951; }
+.guide-drop svg { animation: guide-photo 2s ease-in-out infinite; }
+.guide-example span { animation: guide-type .12s backwards; }
+.guide-sample { display: flex; align-items: center; gap: 10px; padding: 10px; margin-top: 12px;
+  font-size: 13px; border: 1px solid #354051; background: #11161e; border-radius: 10px; }
+.workbench .guide-sample .guide-room { width: 76px; }
+.guide-sample small { display: block; color: var(--muted); margin-top: 4px; }
+.guide-sample svg:last-child { color: var(--accent); margin-left: auto; }
+@keyframes guide-type { from { opacity: 0; } }
+.welcome .guide-card { position: relative; width: min(450px, calc(100vw - 32px)); padding: 30px; text-align: center; }
+.workbench .guide-room { width: 100%; max-width: 320px; height: auto; }
+.welcome .guide-card h2 { font-size: clamp(19px, 4vw, 24px); }
+.welcome .guide-actions { justify-content: center; gap: 24px; margin-top: 26px; }
+.welcome .guide-actions button:last-child { padding: 11px 22px; }
+@keyframes guide-enter { from { opacity: 0; transform: translateY(5px); } }
+@keyframes guide-glow { from { opacity: .3; } to { opacity: 1; } }
+@keyframes guide-photo { 0%, 100% { transform: translate(-14px, -3px) rotate(-12deg); } 50%, 75% { transform: none; } }
+@media (max-width: 680px) {
+  .workspace-guide .guide-card { padding: 16px; }
+  .workspace-guide:not(.welcome) .guide-card { width: min(320px, calc(100vw - 78px)); }
+  .workbench .guide-card button { padding-inline: 7px; font-size: 13px; }
+  .guide-progress i { width: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-spot::after, .guide-card, .guide-drop svg, .guide-example span { animation: none; }
+}
