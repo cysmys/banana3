@@ -202,10 +202,22 @@ export class CanvasEditor {
     if (!entry) return
     this.undoStack.push(entry); this.bytes += entry.bytes; this.restore(entry, 'after')
   }
-  async exportMask(): Promise<File | null> {
-    if (!this.occupied.size) return null
+  async exportMask(region?: { xmin: number; ymin: number; xmax: number; ymax: number }): Promise<File | null> {
+    if (!region && !this.occupied.size) return null
+    // Keep analysis edits separate from the user's painted mask and undo history.
+    let source = this.canvas
+    if (region) {
+      source = document.createElement('canvas')
+      source.width = this.width
+      source.height = this.height
+      const ctx = source.getContext('2d')
+      if (!ctx) throw new Error('无法创建分析蒙版')
+      const x = Math.floor(region.xmin*this.width), y = Math.floor(region.ymin*this.height)
+      ctx.fillStyle = '#ff2a2a'
+      ctx.fillRect(x,y,Math.ceil(region.xmax*this.width)-x,Math.ceil(region.ymax*this.height)-y)
+    }
     const blob = await new Promise<Blob>((resolve, reject) =>
-      this.canvas.toBlob(value => value ? resolve(value) : reject(new Error('蒙版编码失败')), 'image/png'))
+      source.toBlob(value => value ? resolve(value) : reject(new Error('蒙版编码失败')), 'image/png'))
     return new File([blob], 'mask.png', { type: 'image/png' })
   }
   dispose() { this.canvas.width = 1; this.canvas.height = 1; this.ctx = null }

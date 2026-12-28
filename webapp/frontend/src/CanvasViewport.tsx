@@ -12,7 +12,7 @@ import { calibration, moveOnFloor, place, type Room } from './room'
 
 export type Tool = 'select' | 'brush' | 'eraser' | 'annotate' | 'box'
 export interface EditorHandle {
-  undo: () => void; redo: () => void; clearMask: () => void; exportMask: () => Promise<File | null>
+  undo: () => void; redo: () => void; clearMask: () => void; exportMask: (region?: Region) => Promise<File | null>
   addRegions: (regions: Region[]) => void; deleteSelected: () => void
   loadAnnotations: (items: Annotation[]) => void
 }
@@ -34,7 +34,7 @@ interface Props {
   asset: Asset | null; onOpen: () => void; onDropFile: (file: File) => void
   tool: Tool; shape: Shape; brushSize: number; onEditorChange: (state: EditorState) => void
   onAnnotationsChange: (assetId: string, items: Annotation[]) => void
-  onError: (message: string) => void; regions: Region[]
+  onError: (message: string) => void; regions: Region[]; selectedRegion?: number; onRegion?: (index: number) => void
   uploadReference: (file: File) => Promise<string | null>
 }
 type Drag = { id: number; kind: 'pan'; x: number; y: number } |
@@ -43,7 +43,7 @@ type Drag = { id: number; kind: 'pan'; x: number; y: number } |
   { id: number; kind: 'annotation'; index: number; start: Point; original: Annotation; handle: number }
 
 export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasViewport(
-  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, uploadReference, onVertexCount, practice }, ref,
+  { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, selectedRegion, onRegion, uploadReference, onVertexCount, practice }, ref,
 ) {
   const stage = useRef<HTMLDivElement>(null)
   const brushCursor = useRef<HTMLSpanElement>(null)
@@ -124,7 +124,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     },
     redo: () => { editor.current?.redo(); setSelected(-1); setPreview(null) },
     clearMask: () => editor.current?.clearMask(),
-    exportMask: async () => editor.current?.exportMask() ?? null,
+    exportMask: async region => editor.current?.exportMask(region) ?? null,
     addRegions: items => editor.current?.addRegions(items),
     loadAnnotations: items => {
       loadingAnnotations.current = true
@@ -414,9 +414,6 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
               <circle r="10" fill="#f5c451" stroke="#151921" />
               <text textAnchor="middle" y="5" fill="#151921" fontSize="15">{i ? '↻' : '↗'}</text>
             </g>)}
-          {regions.map((r, i) => <rect key={`region-${i}`} x={r.xmin * sx} y={r.ymin * sy}
-            width={(r.xmax - r.xmin) * sx} height={(r.ymax - r.ymin) * sy}
-            fill="none" stroke="#58a6ff" strokeWidth={1.5 / view.scale} strokeDasharray={`${5 / view.scale} ${4 / view.scale}`} />)}
           {drawing.map((a, i) => {
             if (a.shape === 'box') return null
             const x = a.xmin * sx, y = a.ymin * sy, w = (a.xmax - a.xmin) * sx, h = (a.ymax - a.ymin) * sy
@@ -444,6 +441,16 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
               stroke="#171c22" strokeWidth={1.5 / view.scale} />)}
           </g>}
         </svg>
+        {onRegion && regions.map((r,i) => {
+          const x = ((r.xmin+r.xmax)/2-.5)*sx*view.scale+view.x
+          const y = ((r.ymin+r.ymax)/2-.5)*sy*view.scale+view.y
+          return <button type="button" key={i} className="object-pin" aria-pressed={selectedRegion===i}
+            style={{left: 'calc(50% + '+x+'px)', top: 'calc(50% + '+y+'px)'}}
+            onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
+            onClick={()=>onRegion(i)}>
+            <span className={x>0?'pin-name flip':'pin-name'}>{r.name}</span>
+          </button>
+        })}
         {(tool === 'brush' || tool === 'eraser') &&
           <span ref={brushCursor} className="brush-cursor" hidden aria-hidden="true"
             style={{ width: brushSize * view.scale, height: brushSize * view.scale }} />}

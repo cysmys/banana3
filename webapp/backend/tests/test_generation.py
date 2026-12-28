@@ -176,6 +176,38 @@ def test_modes_idempotency_and_results(generation_app, bootstrap_password):
         assert submit(client, headers, {"mode": "upscale", "source_asset_id": source}).status_code == 422
 
 
+def test_main_reference_dispatch(generation_app, bootstrap_password):
+    class Capture(FakeProvider):
+        def generate(self, messages):
+            self.content = messages[0]["content"]
+            return super().generate(messages)
+
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        source = upload(client, headers).json()["asset"]["id"]
+        mask = upload(client, headers, kind="mask").json()["asset"]["id"]
+        ref = upload(client, headers, png((1000, 500), "red")).json()["asset"]["id"]
+        jobs = generation_app.state.jobs
+        for mode, expected in [("text_to_image", 1), ("image_to_image", 2), ("inpaint", 3)]:
+            body = dict(mode=mode, prompt="窗户换成参考款式", reference_asset_id=ref)
+            if mode != "text_to_image":
+                body["source_asset_id"] = source
+            if mode == "inpaint":
+                body["mask_asset_id"] = mask
+                assert submit(client, headers, dict(body, reference_asset_id=mask)).status_code == 400
+            assert submit(client, headers, body).status_code == 202
+            fake = Capture()
+            run_claimed(jobs.claim(), jobs, generation_app.state.assets, fake)
+            assert fake.calls == 1
+            urls = [part["image_url"]["url"] for part in fake.content if part["type"] == "image_url"]
+            assert len(urls) == expected and urls[-1].startswith("data:image/jpeg")
+            assert "窗户" in fake.content[0]["text"] and "参考图" in fake.content[-2]["text"]
+            if mode == "inpaint":
+                assert "蒙版内" in fake.content[-2]["text"]
+            with Image.open(io.BytesIO(base64.b64decode(urls[-1].split(",")[1]))) as image:
+                assert image.size == (800, 400) and image.getpixel((0, 0))[0] > 240
+
+
 def test_failures_and_timeout_never_requeue(generation_app, bootstrap_password, monkeypatch):
     with TestClient(generation_app) as client:
         headers = sign_in(client, "admin", bootstrap_password)
@@ -365,6 +397,8 @@ def test_box_preview_matches_dispatch_and_checks_ownership(generation_app, boots
         ref = upload(client, headers, png((900, 450), "red")).json()["asset"]["id"]
         second = upload(client, headers, png(color="blue")).json()["asset"]["id"]
         foreign = upload(other, other_headers).json()["asset"]["id"]
+        assert submit(client, headers, dict(mode="image_to_image", source_asset_id=source,
+                                            prompt="更换款式", reference_asset_id=foreign)).status_code == 404
         box = dict(shape="box", name="衣柜", xmin=.4, xmax=.7, ymin=.1, ymax=1,
                    room=[[.22,.2],[.78,.2],[.78,.76],[.22,.76],[.05,.92],[.95,.92]], distance=.3,
                    depth=.3, yaw=-35, horizon=.5, faces={

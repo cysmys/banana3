@@ -68,7 +68,7 @@ def load_canvas_image(raw: bytes, code: str, detail: str):
 
 def build_messages(body: GenerationBody, owner: str, assets: AssetStore, preview_labels=None) -> list[dict]:
     # Reuse the desktop prompt rules. Qt is used only for off-screen QImage operations.
-    from app.api.image_codec import pil_to_qimage
+    from app.api.image_codec import pil_to_qimage, qimage_to_data_url
     from app.api.prompt_builder import build_generation_messages
 
     source = mask = None
@@ -111,9 +111,21 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore, preview
         if item.reference_asset_id:
             references[index] = load_canvas_image(assets.read(owner, str(item.reference_asset_id)),
                                                   "invalid_reference", "参考图不可用")
-    return build_generation_messages(params, source, mask, [], annotations=annotations,
-                                     annotation_guide_image=guide, annotation_reference_image=reference,
-                                     annotation_references=references)
+    messages = build_generation_messages(params, source, mask, [], annotations=annotations,
+                                         annotation_guide_image=guide, annotation_reference_image=reference,
+                                         annotation_references=references)
+    # Annotated edits already include the overall reference in the shared builder.
+    if reference is not None and not annotations:
+        content = messages[0]["content"]
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+            messages[0]["content"] = content
+        scope = "只应用于蒙版内指定的物品，保留其余画面。" if mask is not None else "按用户要求应用于目标内容。"
+        content.extend([
+            {"type": "text", "text": "下图为参考图，仅参考主体的造型、材质、色彩和细节，忽略背景和构图。" + scope},
+            {"type": "image_url", "image_url": {"url": qimage_to_data_url(reference, max_edge=800, fmt="JPEG", quality=82)}},
+        ])
+    return messages
 
 
 def build_analysis_messages(body: GenerationBody, owner: str, assets: AssetStore):

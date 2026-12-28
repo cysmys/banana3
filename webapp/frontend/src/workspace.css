@@ -91,7 +91,7 @@
 .canvas-stage:not(.panning):has(> .brush-cursor:not([hidden])) { cursor: none; }
 .canvas-stage.panning .brush-cursor { visibility: hidden; }
 .canvas-stage.panning { cursor: grabbing; }
-.tool-options, .annotation-editor, .analysis-panel {
+.tool-options, .annotation-editor {
   position: absolute; z-index: 2; display: grid; gap: 8px; padding: 10px;
   background: #14171ff2; border: 1px solid #2a3040; border-radius: 12px; font-size: 12px;
 }
@@ -108,13 +108,34 @@
 .vertex-undo kbd { font-size: 11px; color: #aab8c8; }
 .tool-options label { display: flex; align-items: center; gap: 6px; }
 .tool-options input[type=range] { width: 90px; padding: 0; }
-.tool-options small, .analysis-panel label { color: #aab8c8; }
+.tool-options small { color: #aab8c8; }
 .annotation-editor { top: 14px; right: var(--canvas-right); width: min(230px, 45%); max-height: calc(100% - 48px); overflow: auto; }
 .annotation-reference-preview { width: 100%; max-height: 110px; object-fit: contain; border-radius: 6px; }
 .annotation-editor textarea { min-height: 60px; resize: vertical; background: #12151c; color: #e6edf3; border: 1px solid #2a3040; border-radius: 8px; padding: 6px; }
-.analysis-panel { top: 14px; right: 14px; max-height: min(180px, 35%); overflow: auto; z-index: 3; }
-.analysis-panel label { display: flex; align-items: center; gap: 4px; }
-.analysis-panel input { width: auto; }
+.workbench button.object-pin {
+  position: absolute; transform: translate(-50%,-50%); width: 28px; height: 28px;
+  padding: 0; border: 0; background: transparent; color: #8bd8ff; cursor: pointer;
+  display: grid; place-items: center; border-radius: 50%;
+}
+.object-pin::before, .object-pin::after {
+  content: ''; position: absolute; width: 12px; height: 12px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 0 2px white, 0 1px 6px 2px #0009;
+}
+.object-pin::after { animation: pin-breathe 1.9s ease-out infinite; box-shadow: none; }
+@keyframes pin-breathe { from { transform: scale(1); opacity: .85; } to { transform: scale(2.7); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .object-pin::after { animation: none; } }
+.object-pin .pin-name {
+  position: absolute; left: 29px; padding: 4px 9px; background: #111720df; color: white;
+  border-radius: 7px; font-size: 13px; line-height: 1.4; white-space: nowrap;
+  max-width: 10em; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 8px #0003;
+}
+.object-pin .flip { left: auto; right: 29px; }
+.workbench .object-pin:is(:hover,:focus-visible,[aria-pressed=true]) { color: var(--accent); z-index: 1; }
+.object-pin:is(:hover,:focus-visible,[aria-pressed=true]) .pin-name { color: #191609; background: var(--accent); }
+.workbench .console-head .pin-target {
+  padding: 2px 8px; color: var(--accent); border: 1px solid #f5c45155; background: #f5c45112;
+  font-size: 12px; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .canvas-empty {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(550px, 90%);
   padding: clamp(20px, 4vw, 42px) 16px; text-align: center; border: 1px dashed var(--line);
@@ -196,6 +217,9 @@
 }
 .console-controls { align-items: end; gap: 12px; }
 .console-options { display: flex; align-items: center; flex: 1; min-width: 0; flex-wrap: wrap; gap: 6px; }
+.main-reference, .main-reference button { display: inline-flex; align-items: center; gap: 4px; }
+.main-reference img { width: 23px; height: 23px; object-fit: cover; border-radius: 4px; }
+.workbench .main-reference button:has(img) { padding: 3px 7px 3px 4px; border-color: var(--accent); }
 .workbench .console-options button, .workbench .console-options select {
   max-width: 100%; min-height: 31px; padding: 4px 9px; border-radius: 8px; font-size: 12px;
 }

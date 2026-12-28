@@ -132,8 +132,8 @@ class GenerationBody(BaseModel):
             raise ValueError("mask not allowed")
         if self.annotations and self.mode != "image_to_image":
             raise ValueError("annotations require image editing")
-        if self.reference_asset_id and not self.annotations:
-            raise ValueError("reference requires annotations")
+        if self.reference_asset_id and (self.mode in ("analyze", "upscale") or self.camera_view or self.style_prompt):
+            raise ValueError("reference requires a prompt-based generation or edit")
         if self.mode == "upscale" and self.resolution not in ("2K", "4K"):
             raise ValueError("upscale requires 2K or 4K")
         return self

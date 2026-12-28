@@ -11,7 +11,7 @@ import { RecordsDialog, type HistoryItem, type RecordsTab } from './RecordsDialo
 import { quotaLabel, type Quota } from './SettingsDialog'
 import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
 import { assetDownloadUrl, assetFilename, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
-  type Asset, type CameraView, type Job, type JobInput, type Mode } from './workspaceApi'
+  type Asset, type CameraView, type Job, type JobInput, type Region, type Mode } from './workspaceApi'
 import { MAX_UPLOAD_BYTES, PHOTO_TYPES, preparePhoto } from './photoUpload'
 import './workspace.css'
 
@@ -59,7 +59,6 @@ const paths: Record<string, string> = {
   box: 'M12 2L22 7.5V17L12 22 2 17V7.5Z M2 7.5L12 13 22 7.5 M12 13V22',
   edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
   camera: 'M7 7l2-3h6l2 3h4v12H3V7z M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
-  upscale: 'M4 10V4h6 M14 4h6v6 M4 14v6h6 M20 14v6h-6',
   help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.4 2.65Q12 12.4 12 14 M12 17h.01',
 }
 function Icon({ name }: { name: string }) {
@@ -89,7 +88,7 @@ function recentImages(jobs: Job[]) {
 }
 
 export function Workspace({ session, onPanel, onLogout }: Props) {
-  const [mode, setMode] = useState<Mode>('text_to_image')
+  const [baseMode, setMode] = useState<Mode>('text_to_image')
   const [prompt, setPrompt] = useState('')
   const [stylePicker, setStylePicker] = useState<StyleKind | null>(null)
   const [cameraOpen, setCameraOpen] = useState(false)
@@ -109,7 +108,16 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [shape, setShape] = useState<Shape>('rect')
   const [vertexCount, setVertexCount] = useState(0)
   const [brushSize, setBrushSize] = useState(32)
-  const [regionSelection, setRegionSelection] = useState<number[]>([])
+  const [regionSelection, setRegionSelection] = useState(-1)
+  const promptInput = useRef<HTMLTextAreaElement>(null)
+  const referenceInput = useRef<HTMLInputElement>(null)
+  const [mainReference, setMainReference] = useState<string | null>(null)
+  const referenceVersion = useRef(0)
+  useEffect(() => {
+    referenceVersion.current++
+    setMainReference(null)
+  }, [asset?.id])
+  const mode = regionSelection >= 0 ? 'inpaint' : baseMode
   const [recordsTab, setRecordsTab] = useState<Exclude<RecordsTab, 'legacy'> | null>(null)
   const [quota, setQuota] = useState<Quota | null>(null)
   const [quotaNotice, setQuotaNotice] = useState(false)
@@ -313,7 +321,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (asset?.id === next.id) return true
     if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要切换图片吗？')) return false
     autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null)
-    setEditor(emptyEditor); setToolMode('select'); setRegionSelection([]); setMode('image_to_image'); setError('')
+    setEditor(emptyEditor); setToolMode('select'); setRegionSelection(-1); setMode('image_to_image'); setError('')
     return true
   }
   function restore(item: HistoryItem) {
@@ -326,14 +334,14 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     setRecordsTab(null)
   }
   function changeMode(next: Mode) {
-    setMode(next); setError('')
+    setRegionSelection(-1); setMode(next); setError('')
     if (next === 'upscale' && resolution === '1K') setResolution('2K')
   }
   function clearCanvas(resetPrompt = false) {
     if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要清空画布吗？')) return
     autoSelect.current = null; uploadedMask.current = null
     setAsset(null); setMask(null); setMode('text_to_image'); setError('')
-    setEditor(emptyEditor); setToolMode('select'); setRegionSelection([])
+    setEditor(emptyEditor); setToolMode('select'); setRegionSelection(-1)
     if (resetPrompt) { setPrompt(''); setPromptStyle(null) }
   }
   async function uploadReference(file: File): Promise<string | null> {
@@ -369,7 +377,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     } catch (err) { if (mounted.current) setError(errorText(err)) } finally { if (mounted.current) setUploading(false) }
   }
 
-  async function queue(body: JobInput, localMask = false) {
+  async function queue(body: JobInput, localMask = false, region?: Region) {
     if (submitLock.current || pending) return
     submitLock.current = true; setBusy(true); setError('')
     const revision = editorState.current.revision
@@ -378,7 +386,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         await annotationWrites.current.get(body.source_asset_id)
         if (annotationDrafts.current.has(body.source_asset_id)) throw new Error('原图标注尚未保存，请重试保存后再生图。')
       }
-      if (localMask) {
+      if (region) {
+        const file = await editorHandle.current?.exportMask(region)
+        if (!file) throw new Error('无法生成分析蒙版。')
+        body.mask_asset_id = (await uploadAsset(file, 'mask', csrf)).id
+        if (!mounted.current) return
+      } else if (localMask) {
         if (uploadedMask.current?.revision !== revision) {
           const file = await editorHandle.current?.exportMask()
           if (!file) throw new Error('蒙版为空。')
@@ -414,15 +427,24 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (insufficientQuota && !previewOnly) {
       setError('剩余额度不足，无法生图，请联系管理员充值。'); return
     }
-    if (taskMode !== 'upscale' && !prompt.trim() && !promptStyle && !presetStyle && !(taskMode === 'image_to_image' && editor.annotations.length)) {
+    const target = taskMode === 'inpaint' ? analysis[regionSelection] : undefined
+    const reference = taskMode !== 'upscale' && !presetStyle ? mainReference : null
+    if (taskMode !== 'upscale' && !prompt.trim() && !promptStyle && !presetStyle && !(target && reference) && !(taskMode === 'image_to_image' && editor.annotations.length)) {
       setError('请输入提示词。'); return
     }
     if (taskMode !== 'text_to_image' && !asset) { setError('请先打开或选择原图。'); return }
     if (taskMode === 'image_to_image' && !annotationReady) { setError('请先载入原图标注。'); return }
-    if (taskMode === 'inpaint' && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
+    if (target && !prompt.trim() && !reference) { setError('请输入修改要求或上传参考图。'); return }
+    if (taskMode === 'inpaint' && !target && !mask && !editor.hasMask) { setError('请先绘制或上传蒙版。'); return }
     const body: JobInput = { mode: taskMode, prompt: prompt.trim(), aspect_ratio: ratio, resolution }
+    if (reference) body.reference_asset_id = reference
+    if (target) {
+      body.prompt = '仅修改蒙版中的「'+target.name+'」，其他部分保持不变。'+(prompt.trim() || '按参考图中的款式和材质替换该物品。')
+      if (body.prompt.length > 8000) { setError('修改要求过长，请缩短提示词。'); return }
+    }
     if (promptStyle) { body.prompt_style_name = promptStyle.name; body.prompt_style_prompt = promptStyle.prompt }
     if (presetStyle) {
+      setRegionSelection(-1)
       body.style_name = presetStyle.name
       body.style_prompt = presetStyle.prompt
       setMode('image_to_image')
@@ -443,7 +465,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       } catch (err) { setError(errorText(err)) } finally { setPreviewing(false) }
       return
     }
-    await queue(body, taskMode === 'inpaint' && editor.hasMask)
+    await queue(body, taskMode === 'inpaint' && editor.hasMask, target)
   }
 
   function openCameraView() {
@@ -463,12 +485,13 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   function chooseTool(next: Tool) {
     if (!asset && next !== 'select') { setError('请先打开或选择原图。'); return }
     if ((next === 'annotate' || next === 'box') && !annotationReady) { setError('请先载入原图标注。'); return }
-    setToolMode(next); setError('')
+    setRegionSelection(-1); setToolMode(next); setError('')
     if (next === 'brush' || next === 'eraser') setMode('inpaint')
     if (next === 'annotate' || next === 'box') setMode('image_to_image')
   }
   function analyze() {
     if (!asset) { setError('请先打开或选择原图。'); return }
+    chooseTool('select')
     void queue({ mode: 'analyze', prompt: '', aspect_ratio: ratio, resolution, source_asset_id: asset.id })
   }
 
@@ -494,7 +517,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     Number(quota.available_cny) < Number(quota.price_cny)
   const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
   const analysis = analysisJob?.analysis ?? []
-  useEffect(() => { setRegionSelection([]) }, [analysisJob?.id])
+  useEffect(() => { setRegionSelection(-1) }, [analysisJob?.id])
   const tool = (name: string, label: string, action: () => void, selected = false) =>
     <button key={name} type="button" className={selected ? 'tool selected' : 'tool'} aria-label={label}
       onPointerEnter={e => { if (e.pointerType !== 'touch') showHint(e.currentTarget, label) }}
@@ -531,7 +554,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           setStylePicker('preset')
         }, stylePicker === 'preset')}
         {render('camera', '改变视角', openCameraView, cameraOpen)}
-        {render('upscale', '画质放大', () => changeMode('upscale'), mode === 'upscale')}
         <span className="tool-divider" />
         {render('hints', hintsEnabled ? '关闭中文提示' : '开启中文提示', toggleHints)}
       </aside>
@@ -572,7 +594,13 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <CanvasViewport ref={editorHandle} asset={asset} tool={toolMode} shape={shape} onVertexCount={setVertexCount}
           uploadReference={uploadReference}
           brushSize={brushSize} onEditorChange={setEditor} onAnnotationsChange={persistAnnotations}
-          onError={setError} regions={analysis}
+          onError={setError} regions={toolMode === 'select' ? analysis : []} selectedRegion={regionSelection}
+          onRegion={i=>{
+            setError('')
+            setRegionSelection(i===regionSelection ? -1 : i)
+            promptInput.current?.focus({preventScroll:true})
+            promptInput.current?.select()
+          }}
           onOpen={() => fileInput.current?.click()} onDropFile={file => void upload(file, 'upload')} />
         {toolbar()}
         {hint && <span className="tool-hint" role="tooltip" style={{ left: hint.left, top: hint.top }}>{hint.label}</span>}
@@ -588,24 +616,25 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
             onChange={e => setBrushSize(Number(e.target.value))} /> {brushSize}px</label>
             <button className="secondary" disabled={!editor.hasMask} onClick={() => editorHandle.current?.clearMask()}>清除蒙版</button></>}
         </div>}
-        {!!analysis.length && <div className="analysis-panel">
-          <strong>分析区域</strong>
-          {analysis.map((region, i) => <label key={i}><input type="checkbox" checked={regionSelection.includes(i)}
-            onChange={e => setRegionSelection(current => e.target.checked ? [...current, i] : current.filter(n => n !== i))} />
-            {region.name}</label>)}
-          <button className="secondary" disabled={!regionSelection.length} onClick={() => {
-            editorHandle.current?.addRegions(analysis.filter((_, i) => regionSelection.includes(i)))
-            setRegionSelection([]); chooseTool('brush')
-          }}>加入蒙版</button>
-        </div>}
         <form className={generating ? 'console generating' : 'console'} onSubmit={event => { event.preventDefault(); void generate() }}>
           <div className="console-head"><span className="mode-tag">{modeLabels[mode]}</span>
+            {analysis[regionSelection] && <button type="button" className="pin-target"
+              onClick={()=>setRegionSelection(-1)}>修改 · {analysis[regionSelection].name} ×</button>}
             <span className="console-hint">Ctrl + Enter 开始渲染</span></div>
-          <textarea aria-label="提示词" value={prompt} maxLength={8000} placeholder={mode === 'upscale' ? '可选，输入放大补充要求…' : '输入提示词，描述希望生成或修改的效果…'}
+          <textarea ref={promptInput} aria-label="提示词" value={prompt} maxLength={8000} placeholder={analysis[regionSelection] ? '输入对「'+analysis[regionSelection].name+'」的修改要求…' : mode === 'upscale' ? '可选，输入放大补充要求…' : '输入提示词，描述希望生成或修改的效果…'}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void generate() } }} />
           <div className="console-controls">
             <div className="console-options">
+              {mode !== 'upscale' && <div className="main-reference">
+                <button type="button" className="secondary" disabled={uploading || generating}
+                  onClick={()=>referenceInput.current?.click()}>
+                  {mainReference && <img src={thumbnailUrl(mainReference)} alt="" onError={retryLocalImage} />}
+                  {mainReference ? '更换参考图' : '＋ 参考图'}
+                </button>
+                {mainReference && <button type="button" className="secondary" aria-label="移除主参考图"
+                  disabled={uploading} onClick={()=>setMainReference(null)}>×</button>}
+              </div>}
               <button type="button" className="secondary" onClick={() => setStylePicker('prompt')}>选择生成风格</button>
               {promptStyle && <button type="button" className="secondary" onClick={() => setPromptStyle(null)}>{promptStyle.name} ×</button>}
               <select aria-label="操作模式" value={mode} onChange={event => changeMode(event.target.value as Mode)}>
@@ -618,7 +647,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               <select aria-label="分辨率" value={resolution} onChange={event => setResolution(event.target.value)}>
                 {(mode === 'upscale' ? ['2K', '4K'] : ['1K', '2K', '4K']).map(value => <option key={value}>{value}</option>)}
               </select>
-              {mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
+              {analysis[regionSelection] ? <button type="button" className="secondary" onClick={()=>{
+                editorHandle.current?.addRegions([analysis[regionSelection]])
+                chooseTool('brush')
+              }}>加入蒙版</button> : mode === 'inpaint' && <button type="button" className="secondary" disabled={uploading}
                 onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
             </div>
             {mode === 'image_to_image' && editor.annotations.length > 0 &&
@@ -630,7 +662,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               {generating ? '正在渲染' : '开始渲染'}</button>
           </div>
           {mode !== 'text_to_image' && <div className="source-note">{asset ? `原图 ${asset.width} × ${asset.height}` : '请先打开原图'}
-            {mode === 'inpaint' && (editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
+            {mode === 'inpaint' && (analysis[regionSelection] ? ' · 已选中 '+analysis[regionSelection].name : editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
             {mode === 'image_to_image' && !!editor.annotations.length && ` · ${editor.annotations.length} 个空间标注`}</div>}
           {asset && annotationLoad?.id === asset.id && annotationLoad.state === 'failed' &&
             <div className="pending-notice" role="alert">原图标注读取失败。
@@ -655,6 +687,15 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file, 'upload') }} />
         <input ref={maskInput} hidden type="file" accept="image/png,image/jpeg,image/webp"
           onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file, 'mask') }} />
+        <input ref={referenceInput} hidden type="file" aria-label="上传主参考图" accept="image/png,image/jpeg,image/webp"
+          onChange={async event => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (!file || uploading) return
+            const version = ++referenceVersion.current
+            const id = await uploadReference(file)
+            if (id && version === referenceVersion.current && mounted.current) setMainReference(id)
+          }} />
       </section>
       <aside className="history-rail" aria-label="最近任务">
         <div className="rail-header">
