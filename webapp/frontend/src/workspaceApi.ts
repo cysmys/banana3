@@ -7,6 +7,7 @@ export interface CameraView { direction: '左侧' | '右侧'; angle: number; sub
 export interface Region { name: string; description: string; xmin: number; ymin: number; xmax: number; ymax: number }
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'timed_out'
 export interface Asset {
+  unread?: boolean
   id: string
   kind: 'upload' | 'mask' | 'result'
   width: number

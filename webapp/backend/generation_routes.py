@@ -158,6 +158,16 @@ def job_status(job_id: UUID, request: Request, actor: SessionUser = Depends(curr
     return {"job": request.app.state.jobs.get(actor.user_id, str(job_id))}
 
 
+@router.post("/assets/{asset_id}/viewed")
+def mark_result_viewed(asset_id: UUID, request: Request, actor: SessionUser = Depends(mutation_session)):
+    with request.app.state.jobs.db.transaction() as conn:
+        changed = conn.execute("UPDATE assets SET unread=0 WHERE id=? AND owner_id=? AND kind='result'",
+                               (str(asset_id), actor.user_id))
+        if not changed.rowcount:
+            raise ServiceError(404, "asset_not_found", "图片不存在")
+    return {"ok": True}
+
+
 @router.post("/jobs/{job_id}/hide")
 def hide_failed_job(job_id: UUID, request: Request, actor: SessionUser = Depends(mutation_session)):
     db = request.app.state.jobs.db

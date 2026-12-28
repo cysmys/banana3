@@ -189,6 +189,9 @@ MIGRATIONS = (
     (
         "ALTER TABLE users ADD COLUMN box_lesson_done INTEGER NOT NULL DEFAULT 0 CHECK(box_lesson_done IN (0,1))",
     ),
+    (
+        "ALTER TABLE assets ADD COLUMN unread INTEGER NOT NULL DEFAULT 0 CHECK(unread IN (0,1))",
+    ),
 )
 
 

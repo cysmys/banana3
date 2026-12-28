@@ -106,7 +106,7 @@ npm run build
 
 任务 JSON 包含 `mode`、`prompt`、`aspect_ratio`、`resolution`，以及按需提供的 `source_asset_id` 和 `mask_asset_id`。模式为 `text_to_image`、`image_to_image`、`inpaint`、`upscale`、`analyze`。局部蒙版须与原图尺寸一致，放大需使用 2K 或 4K。图片编辑可附带 `annotations`，坐标范围为 0 到 1。分析结果保存在任务的 `analysis` 字段中。
 
-任务状态为 `queued`、`running`、`succeeded`、`failed`、`timed_out`。每个任务最多发送一次远端生成请求，服务端不会因超时、进程退出或图片数量不足自动补发。默认全站并发 2、每用户并发 1、单任务超时 240 秒。远端超时后仍可能计费。
+任务状态为 `queued`、`running`、`succeeded`、`failed`、`timed_out`。每个任务最多发送一次远端生成请求，服务端不会因超时、进程退出或图片数量不足自动补发。全站按入队顺序串行执行，单任务超时 240 秒。远端超时后仍可能计费。渲染期间可继续编辑和提交，完成后保留当前画布，新生成的图片在最近任务中标为未查看，点击后按账号记录已查看状态。
 
 仅记录服务商明确返回的费用和额度字段。没有实际费用时 `usage` 不提供该字段，不通过余额变化推算费用。外部图片下载只允许 HTTPS 公网地址，逐跳验证并固定解析出的公网 IP。任务运行使用独立子进程，图像和提示词规则目前复用桌面端的 Qt 图片类型，因此 Web 后端依赖 PySide6。
 

@@ -89,7 +89,12 @@ function recentImages(jobs: Job[]) {
 
 export function Workspace({ session, onPanel, onLogout }: Props) {
   const [baseMode, setMode] = useState<Mode>('text_to_image')
-  const [prompt, setPrompt] = useState('')
+  const [prompt, updatePrompt] = useState('')
+  const promptVersion = useRef(0)
+  const setPrompt = useCallback((value: string) => {
+    promptVersion.current++
+    updatePrompt(value)
+  }, [])
   const [stylePicker, setStylePicker] = useState<StyleKind | null>(null)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [preview, setPreview] = useState<{ body: JobInput; data: PreviewData } | null>(null)
@@ -126,6 +131,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [submittingRender, setSubmittingRender] = useState(false)
+  const renderDrafts = useRef(new Map<string, {draft: string; text: string}>())
+  const pendingDraft = useRef<{key: string; draft: string; text: string; version: number} | null>(null)
   const [uploading, setUploading] = useState(false)
   const [guide, setGuide] = useState<number | null>(session.user.guide_status === 'new' ? 0 : null)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -140,8 +148,26 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const fileInput = useRef<HTMLInputElement>(null)
   const maskInput = useRef<HTMLInputElement>(null)
   const submitLock = useRef(false)
-  const autoSelect = useRef<string | null>(null)
-  const autoRevision = useRef(0)
+  const watched = useRef(new Set<string>())
+  const pollVersion = useRef(0)
+  const [completion, setCompletion] = useState<{count:number} | null>(null)
+  useEffect(() => {
+    if (!completion) return
+    const timer = window.setTimeout(() => setCompletion(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [completion])
+  const observeJobs = useCallback((items: Job[]) => {
+    let count = 0
+    for (const job of items) {
+      if (job.mode === 'analyze') continue
+      if (isActive(job)) watched.current.add(job.id)
+      else {
+        renderDrafts.current.delete(job.id)
+        if (watched.current.delete(job.id) && job.status === 'succeeded' && job.results.length) count++
+      }
+    }
+    if (count) setCompletion({count})
+  }, [])
   const editorState = useRef(editor)
   editorState.current = editor
   const annotationDrafts = useRef(new Map<string, Annotation[]>())
@@ -263,18 +289,28 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }, [pageDirty])
 
   const remember = useCallback((key: string | null) => {
+    if (!key) pendingDraft.current = null
     setPending(key); writePending(userId, key)
   }, [userId])
-  const mergeJob = useCallback((job: Job) => {
+  const mergeJob = useCallback((job: Job, key: string) => {
+    pollVersion.current++
+    const submitted = pendingDraft.current
+    if (submitted?.key === key) {
+      renderDrafts.current.set(job.id, {draft: submitted.draft, text: submitted.text})
+      // A slow submission must not clear text typed for the next task.
+      if (submitted.version === promptVersion.current) setPrompt('')
+    }
+    if (job.mode !== 'analyze') watched.current.add(job.id)
+    observeJobs([job])
     setJobs(current => [job, ...current.filter(item => item.id !== job.id)]
       .sort((a, b) => b.created_at - a.created_at))
-  }, [])
+  }, [observeJobs, setPrompt])
 
   const checkPending = useCallback(async (key: string) => {
     try {
       const job = await lookupJob(key)
       if (!mounted.current) return
-      mergeJob(job); remember(null); setError('')
+      mergeJob(job, key); remember(null); setError('')
     } catch (err) {
       if (mounted.current && !(err instanceof ApiError && err.status === 404)) setError(errorText(err))
     }
@@ -286,21 +322,14 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     async function refresh() {
       if (fetching) return
       fetching = true
+      const version = pollVersion.current
       try {
         const [recent, active] = await Promise.all([getJobs(), getJobs(true)])
-        if (stopped) return
+        if (stopped || version !== pollVersion.current) return
         const combined = [...active, ...recent.filter(job => !active.some(item => item.id === job.id))]
           .sort((a, b) => b.created_at - a.created_at)
         setJobs(combined); setPollError('')
-        if (autoSelect.current) {
-          const selected = combined.find(job => job.id === autoSelect.current)
-          if (selected && !isActive(selected)) {
-            if (selected.status === 'succeeded' && selected.results[0] && editorState.current.revision === autoRevision.current) {
-              setAsset(selected.results[0]); setMask(null); setToolMode('select'); uploadedMask.current = null
-            }
-            autoSelect.current = null
-          }
-        }
+        observeJobs(combined)
       } catch (err) {
         if (!stopped) setPollError(errorText(err))
       } finally { fetching = false }
@@ -315,12 +344,29 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       stopped = true; mounted.current = false
       window.clearInterval(timer); window.removeEventListener('focus', focus)
     }
-  }, [userId, checkPending])
+  }, [userId, checkPending, observeJobs])
 
+  async function openRecent(item: Asset) {
+    if (!selectAsset(item) || !item.unread) return
+    const update = (unread: boolean) => {
+      pollVersion.current++
+      setJobs(current => current.map(job => job.results.some(r => r.id === item.id)
+        ? {...job, results: job.results.map(r => r.id === item.id ? {...r, unread} : r)} : job))
+    }
+    update(false)
+    try {
+      await apiRequest('/assets/'+item.id+'/viewed', { method: 'POST', csrf })
+      update(false)
+    } catch {
+      update(true)
+      setError('查看状态未保存，请再次点击缩略图。')
+    }
+  }
   function selectAsset(next: Asset) {
     if (asset?.id === next.id) return true
     if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要切换图片吗？')) return false
-    autoSelect.current = null; uploadedMask.current = null; setAsset(next); setMask(null)
+    uploadedMask.current = null; setAsset(next); setMask(null)
+    setPrompt('')
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection(-1); setMode('image_to_image'); setError('')
     return true
   }
@@ -339,10 +385,11 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }
   function clearCanvas(resetPrompt = false) {
     if (dirty && !window.confirm('当前有蒙版或尚未保存的标注，仍要清空画布吗？')) return
-    autoSelect.current = null; uploadedMask.current = null
+    uploadedMask.current = null
     setAsset(null); setMask(null); setMode('text_to_image'); setError('')
     setEditor(emptyEditor); setToolMode('select'); setRegionSelection(-1)
-    if (resetPrompt) { setPrompt(''); setPromptStyle(null) }
+    setPrompt('')
+    if (resetPrompt) setPromptStyle(null)
   }
   async function uploadReference(file: File): Promise<string | null> {
     if (!PHOTO_TYPES.includes(file.type)) {
@@ -377,9 +424,22 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     } catch (err) { if (mounted.current) setError(errorText(err)) } finally { if (mounted.current) setUploading(false) }
   }
 
-  async function queue(body: JobInput, localMask = false, region?: Region) {
+  // Match the submitted canvas, not every job running in the background.
+  function draftKey(currentMode: Mode) {
+    const local = currentMode === 'inpaint'
+    return JSON.stringify([
+      asset?.id, currentMode, ratio, resolution, promptStyle?.name,
+      currentMode !== 'upscale' && mainReference,
+      currentMode === 'image_to_image' && editor.annotations,
+      local && (analysis[regionSelection] ?? (editor.hasMask ? editor.revision : mask?.id)),
+    ])
+  }
+
+  async function queue(body: JobInput, localMask = false, region?: Region, draft = draftKey(mode)) {
     if (submitLock.current || pending) return
     submitLock.current = true; setBusy(true); setError('')
+    setSubmittingRender(body.mode !== 'analyze')
+    const version = promptVersion.current
     const revision = editorState.current.revision
     try {
       if (body.mode === 'image_to_image' && body.source_asset_id) {
@@ -401,14 +461,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         body.mask_asset_id = uploadedMask.current.asset.id
       }
       const key = requestKey()
+      if (body.mode !== 'analyze') pendingDraft.current = {key, draft, text: prompt.trim(), version}
       remember(key)
       const job = await submitJob(body, csrf, key)
       if (!mounted.current) { writePending(userId, null); return }
+      mergeJob(job, key)
       remember(null)
-      if (body.mode !== 'analyze' && (!body.camera_view || (!editorState.current.hasMask && !mask))) {
-        autoSelect.current = job.id; autoRevision.current = revision
-      }
-      mergeJob(job)
     } catch (err) {
       if (err instanceof ApiError && ((err.status >= 400 && err.status < 500) ||
         err.code === 'provider_unconfigured' || err.code === 'vision_unconfigured')) {
@@ -417,12 +475,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       if (mounted.current) setError(errorText(err))
     } finally {
       submitLock.current = false
-      if (mounted.current) setBusy(false)
+      if (mounted.current) { setBusy(false); setSubmittingRender(false) }
     }
   }
 
   async function generate(presetStyle?: StyleChoice, previewOnly = false) {
-    if (generating || uploading || pending || previewing) return
+    if (busy || (generating && !presetStyle) || uploading || pending || previewing) return
     const taskMode = presetStyle ? 'image_to_image' : mode
     if (insufficientQuota && !previewOnly) {
       setError('剩余额度不足，无法生图，请联系管理员充值。'); return
@@ -465,18 +523,18 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       } catch (err) { setError(errorText(err)) } finally { setPreviewing(false) }
       return
     }
-    await queue(body, taskMode === 'inpaint' && editor.hasMask, target)
+    await queue(body, taskMode === 'inpaint' && editor.hasMask, target, draftKey(taskMode))
   }
 
   function openCameraView() {
     if (!asset) { setError('请先打开或生成一张图片，再设置新视角。'); return }
     if (insufficientQuota) { setError('剩余额度不足，无法生图，请联系管理员充值。'); return }
-    if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+    if (busy || uploading || pending) { setError('请先等待或处理当前任务。'); return }
     setError(''); setCameraOpen(true)
   }
 
   function applyCameraView(view: CameraView) {
-    if (!asset || generating || uploading || pending || insufficientQuota) return
+    if (!asset || busy || uploading || pending || insufficientQuota) return
     setCameraOpen(false)
     void queue({ mode: 'image_to_image', source_asset_id: asset.id, camera_view: view,
       prompt: prompt.trim(), aspect_ratio: ratio, resolution, persist_annotations: false })
@@ -511,12 +569,16 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }, [asset])
 
   const results = recentImages(jobs)
-  const active = jobs.filter(isActive)
-  const generating = busy || active.some(job => job.mode !== 'analyze')
+  const active = jobs.filter(isActive).reverse().sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'))
   const insufficientQuota = quota?.available_cny !== undefined && quota.price_cny !== undefined &&
     Number(quota.available_cny) < Number(quota.price_cny)
   const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
   const analysis = analysisJob?.analysis ?? []
+  const currentDraft = active.length ? draftKey(mode) : null
+  const generating = submittingRender || active.some(job => {
+    const submitted = renderDrafts.current.get(job.id)
+    return submitted && submitted.draft === currentDraft && (!prompt.trim() || submitted.text === prompt.trim())
+  })
   useEffect(() => { setRegionSelection(-1) }, [analysisJob?.id])
   const tool = (name: string, label: string, action: () => void, selected = false) =>
     <button key={name} type="button" className={selected ? 'tool selected' : 'tool'} aria-label={label}
@@ -549,7 +611,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         {render('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
         {render('style', '调整风格', () => {
           if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
-          if (generating || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+          if (busy || uploading || pending) { setError('请先等待或处理当前任务。'); return }
           if (!annotationReady) { setError('请先载入原图标注。'); return }
           setStylePicker('preset')
         }, stylePicker === 'preset')}
@@ -560,6 +622,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     )
   }
   return <div className="workbench">
+    {completion && <div role="status" className="render-complete">
+      <span aria-hidden="true">✓</span> {completion.count > 1 ? completion.count+' 个任务已完成' : '任务已完成'}
+    </div>}
     <header className="workbar">
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
       <div className="bar-group">
@@ -627,7 +692,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
           <div className="console-controls">
             <div className="console-options">
               {mode !== 'upscale' && <div className="main-reference">
-                <button type="button" className="secondary" disabled={uploading || generating}
+                <button type="button" className="secondary" disabled={uploading || busy}
                   onClick={()=>referenceInput.current?.click()}>
                   {mainReference && <img src={thumbnailUrl(mainReference)} alt="" onError={retryLocalImage} />}
                   {mainReference ? '更换参考图' : '＋ 参考图'}
@@ -654,9 +719,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
                 onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
             </div>
             {mode === 'image_to_image' && editor.annotations.length > 0 &&
-              <button className="secondary preview-action" type="button" disabled={previewing || uploading || generating || !!pending}
+              <button className="secondary preview-action" type="button" disabled={previewing || uploading || busy || generating || !!pending}
                 onClick={() => void generate(undefined, true)}>{previewing ? '合成中…' : '发送预览'}</button>}
-            <button className="generate" disabled={generating || uploading || !!pending || previewing ||
+            <button className="generate" disabled={busy || generating || uploading || !!pending || previewing ||
               (mode === 'image_to_image' && !!asset && !annotationReady) ||
               insufficientQuota}>
               {generating ? '正在渲染' : '开始渲染'}</button>
@@ -708,7 +773,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
             <option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label></div>
           <div className="rail-scroll">
             {pollError && <p className="error" role="alert">{pollError}</p>}
-            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{jobLabel(job)} · {statusLabels[job.status]}</div>)}
+            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{jobLabel(job)} · {statusLabels[job.status]}{job.prompt && <small className="job-prompt">{job.prompt}</small>}</div>)}
             {jobs.filter(job => !isActive(job) && job.status !== 'succeeded').map(job =>
               <div className="job-item" key={job.id} onContextMenu={event => {
                 event.preventDefault(); setJobMenu(jobMenu === job.id ? null : job.id)
@@ -721,10 +786,10 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
                 }}>删除记录</button>}
               </div>)}
             <div className={`thumb-list ${thumbSize}`}>
-              {results.map(({ asset: item, job, isSource }) => <div className="thumb-card" key={item.id}><button className={asset?.id === item.id ? 'thumb selected' : 'thumb'}
-                onClick={() => selectAsset(item)} aria-pressed={asset?.id === item.id} title={`${job ? jobLabel(job) : '原图'} · ${item.width}×${item.height}`}>
+              {results.map(({ asset: item, job, isSource }) => <div className="thumb-card" key={item.id}><button className={'thumb'+(asset?.id === item.id ? ' selected' : '')+(item.unread ? ' unread' : '')}
+                onClick={() => void openRecent(item)} aria-pressed={asset?.id === item.id} title={`${job ? jobLabel(job) : '原图'} · ${item.width}×${item.height}`}>
                 <img src={thumbnailUrl(item.id)} alt={isSource ? '原图' : '生成结果'} loading="lazy" decoding="async" onError={retryLocalImage} />
-                <span className="thumb-detail"><span className="thumb-dimensions">{item.width} × {item.height}</span>
+                <span className="thumb-detail">{item.unread && <span className="unread-label">未查看</span>}<span className="thumb-dimensions">{item.width} × {item.height}</span>
                   {isSource && <span className="source-label" aria-hidden="true">原图</span>}
                   {job?.prompt && <span className="job-prompt" title={job.prompt}>{job.prompt}</span>}</span>
               </button>{job?.prompt && <button type="button" className="copy-prompt" aria-label="复用提示词" title="复用提示词"
@@ -747,7 +812,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     {preview && preview.body.source_asset_id === asset?.id && <LayoutPreview data={preview.data}
       disabled={generating || uploading || !!pending || insufficientQuota} close={() => setPreview(null)}
       send={() => { setPreview(null); void queue(preview.body) }} />}
-    {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={generating || uploading || !!pending || insufficientQuota}
+    {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={busy || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {helpOpen && <LessonHub introDone={introDone} toolbar={toolbar} checkpoint={lesson}
       boxDone={boxDone} finishBox={async () => {

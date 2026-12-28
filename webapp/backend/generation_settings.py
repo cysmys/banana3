@@ -34,7 +34,7 @@ class GenerationSettings:
     model: str = "gemini-nano-banana-3"
     vision_model: str = ""
     enforce_public_dns: bool = False
-    global_concurrency: int = 2
+    global_concurrency: int = 1
     user_concurrency: int = 1
     timeout_seconds: int = 240
     max_upload_bytes: int = 20 * 1024 * 1024

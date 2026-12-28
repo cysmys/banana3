@@ -169,6 +169,12 @@ def test_modes_idempotency_and_results(generation_app, bootstrap_password):
             assert result["status"] == "succeeded"
             assert all(item["id"] != job_id for item in client.get("/api/jobs?active=true").json()["jobs"])
             assert len(result["results"]) == 1 and fake.calls == 1
+            assert result["results"][0]["unread"] is True
+            viewed = "/api/assets/" + result["results"][0]["id"] + "/viewed"
+            assert client.post(viewed).status_code == 403
+            for _ in range(2):
+                assert client.post(viewed, headers=headers).status_code == 200
+            assert client.get(f"/api/jobs/{job_id}").json()["job"]["results"][0]["unread"] is False
             assert result["usage"]["actual_cost_cny"] == "0.25"
             assert client.get(f"/api/assets/{result['results'][0]['id']}/content").status_code == 200
         assert len(client.get("/api/jobs").json()["jobs"]) == 4
@@ -237,9 +243,10 @@ def test_concurrency_limits(generation_app, bootstrap_password):
     with TestClient(generation_app) as client:
         headers = sign_in(client, "admin", bootstrap_password)
         jobs = generation_app.state.jobs
-        for _ in range(3):
-            assert submit(client, headers, {"mode": "text_to_image", "prompt": "x"}).status_code == 202
+        order = [submit(client, headers, {"mode": "text_to_image", "prompt": str(i)}).json()["job"]["id"]
+                 for i in range(3)]
         first = jobs.claim()
+        assert first["id"] == order[0]
         assert first and jobs.claim() is None  # One running job per user.
         password = secrets.token_urlsafe(24)
         created = client.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})
@@ -254,9 +261,17 @@ def test_concurrency_limits(generation_app, bootstrap_password):
             other_headers = sign_in(other, "artist", password)
             assert other.get(f"/api/jobs/{first['id']}").status_code == 404
             assert submit(other, other_headers, {"mode": "text_to_image", "prompt": "other"}).status_code == 202
+            assert jobs.claim() is None
+            run_claimed(first, jobs, generation_app.state.assets, FakeProvider())
+            result = jobs.get(first["owner_id"], first["id"])["results"][0]
+            assert other.post(f"/api/assets/{result['id']}/viewed", headers=other_headers).status_code == 404
+            for expected in order[1:]:
+                current = jobs.claim()
+                assert current["id"] == expected and jobs.claim() is None
+                jobs.fail(current, "test_failure")
             second = jobs.claim()
             assert second["owner_id"] == user_id
-            assert jobs.claim() is None  # Global concurrency is two.
+            assert jobs.claim() is None
             assert client.patch(f"/api/admin/users/{user_id}", headers=headers, json={"enabled": False}).status_code == 200
             fake = FakeProvider()
             run_claimed(second, jobs, generation_app.state.assets, fake)
@@ -264,8 +279,7 @@ def test_concurrency_limits(generation_app, bootstrap_password):
             assert jobs.get(user_id, second["id"])["error_code"] == "dispatch_rejected"
         finally:
             other.close()
-        jobs.fail(first, "test_failure")
-        assert jobs.claim() is not None
+        assert jobs.claim() is None
 
 
 def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):

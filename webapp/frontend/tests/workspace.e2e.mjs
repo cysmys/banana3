@@ -186,6 +186,11 @@ const api = httpServer(async (req, res) => {
     assets.set(asset.id, asset); assetData.set(asset.id, body)
     return json(res, 201, { asset })
   }
+  if (path.endsWith('/viewed') && req.method === 'POST') {
+    const result = assets.get(path.split('/')[3])
+    result.unread = false
+    return json(res, 200, {ok:true})
+  }
   if (/^\/api\/assets\/[^/]+\/(content|thumbnail)$/.test(path)) {
     const id = path.split('/')[3]
     if (path.endsWith('/content')) imageRequests.set(id, (imageRequests.get(id) ?? 0) + 1)
@@ -206,7 +211,8 @@ const api = httpServer(async (req, res) => {
     if (keys.has(key)) return json(res, 202, { job: jobs.get(keys.get(key)) })
     const input = JSON.parse(body)
     submittedBodies.push(input)
-    const job = { id: randomUUID(), mode: input.mode, status: 'running', created_at: Date.now() / 1000,
+    const status = [...jobs.values()].some(item => item.status === 'running') ? 'queued' : 'running'
+    const job = { id: randomUUID(), mode: input.mode, status, created_at: Date.now() / 1000,
       started_at: null, finished_at: null, error_code: null, results: [], source_asset_id: input.source_asset_id,
       source_asset: assets.get(input.source_asset_id) ?? null, camera_view: input.camera_view }
     submitted++; keys.set(key, job.id); jobs.set(job.id, job)
@@ -487,7 +493,7 @@ try {
   await page.getByRole('button', { name: '调整风格', exact: true }).click()
   await page.getByRole('dialog', { name: '调整风格' }).getByRole('button', { name: /测试风格/ }).click()
   await page.getByText('图片编辑 · 生成中').waitFor()
-  assert.equal(await page.getByRole('button', { name: '正在渲染' }).isDisabled(), true)
+  assert.ok(await page.getByRole('button',{name:'正在渲染',exact:true}).isDisabled())
   assert.equal(submitted, 1)
   assert.equal(submittedBodies[0].source_asset_id, styleSource.id)
   assert.equal(submittedBodies[0].style_name, '测试风格')
@@ -538,21 +544,27 @@ try {
   await page.locator('textarea').fill('模拟局部修改')
   await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await page.getByText('局部修图 · 生成中').waitFor()
-  assert.equal(await page.getByRole('button', { name: '正在渲染' }).isDisabled(), true)
-  assert.equal(await page.locator('.console.generating').count(), 1)
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'')
+  assert.equal(submittedBodies.at(-1).prompt,'模拟局部修改')
+  assert.ok(await page.getByRole('button',{name:'正在渲染',exact:true}).isDisabled())
+  assert.equal(await page.locator('.console.generating').evaluate(el=>getComputedStyle(el,'::before').animationName),'light-ring')
+  await page.getByLabel('提示词',{exact:true}).press('Control+Enter')
   assert.equal(submitted, 2)
   assert.equal(submittedBodies.at(-1).style_prompt, undefined)
   await page.reload()
   await page.getByText('局部修图 · 生成中').waitFor()
   const job = [...jobs.values()].at(-1)
   const result = { id: randomUUID(), kind: 'result', width: 800, height: 600, size_bytes: png.length, created_at: 2 }
+  result.unread = true
   assets.set(result.id, result); job.status = 'succeeded'; job.results = [result]
   const uploadThumb = rail.locator('.thumb').filter({ has: page.locator(`img[src*="${job.source_asset_id}"]`) })
   await uploadThumb.waitFor({ timeout: 10000 })
   assert.equal(await rail.getByRole('button', { name: '查看原图' }).count(), 0)
   await uploadThumb.click()
   await page.waitForFunction(id => document.querySelector('.canvas-image')?.src.includes(id), job.source_asset_id)
+  await rail.locator('.thumb.unread').waitFor()
   await rail.getByAltText('生成结果').click()
+  await rail.locator('.thumb.unread').waitFor({state:'detached'})
   const imagePoint = async (x, y) => {
     const r = await page.locator('.canvas-image').boundingBox()
     return [r.x + r.width * x, r.y + r.height * y]
@@ -902,6 +914,11 @@ try {
     const active = document.querySelector('.canvas-image')
     return active?.src.includes(idToShow) && active.complete && active.naturalWidth > 0
   }, id)
+  await annotatedCard.waitFor()
+  await requireCanvasImage(annotationSource.id)
+  // The completed job must leave the existing painted mask on the source.
+  assert.ok(await alphaAt(.32,.35))
+  page.once('dialog', dialog => dialog.accept())
   await annotatedCard.locator('.thumb').click()
   await requireCanvasImage(rendered.id)
   const firstRenderedRequests = imageRequests.get(rendered.id)
@@ -1012,7 +1029,13 @@ try {
   await panel.locator('input[type=file]').setInputFiles({ name: 'side.png', mimeType: 'image/png', buffer: highRes })
   await panel.getByAltText('右侧面参考图').waitFor()
   await panel.getByLabel('旋转').press('ArrowRight')
-  await panel.getByRole('button', { name: '完成' }).click()
+  const saveBox = panel.getByRole('button', { name: '保存', exact: true })
+  const deleteBounds = await panel.getByRole('button', { name: '删除立方体' }).boundingBox()
+  const saveBounds = await saveBox.boundingBox()
+  assert.ok(saveBounds.x > deleteBounds.x && saveBounds.y === deleteBounds.y)
+  assert.equal(await panel.locator('header button').count(), 0)
+  await saveBox.click()
+  await panel.waitFor({state:'hidden'})
   const countBefore = submitted
   await page.getByRole('button', { name: '发送预览' }).click()
   const layout = page.getByRole('dialog', { name: '发送预览' })
@@ -1119,9 +1142,52 @@ try {
   uncertain = true
   await page.getByRole('button', { name: '开始渲染', exact: true }).click()
   await page.getByText('上次提交结果未确认。').waitFor()
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'模拟提交异常')
   await page.reload()
   await page.getByText('文生图 · 生成中').waitFor()
   assert.equal(submitted, 9)
+  await page.setViewportSize({width:1440,height:900})
+  const running = [...jobs.values()].at(-1)
+  await rail.locator('.thumb').first().click()
+  await page.getByLabel('提示词',{exact:true}).fill('第二项排队修改')
+  await page.locator('.generate').click()
+  await page.getByText('图片编辑 · 排队中').waitFor()
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'')
+  assert.ok(await page.getByRole('button',{name:'正在渲染',exact:true}).isDisabled())
+  await page.getByLabel('提示词',{exact:true}).fill('准备另一项修改')
+  assert.ok(await page.getByRole('button',{name:'开始渲染',exact:true}).isEnabled())
+  await page.getByLabel('提示词',{exact:true}).fill('第二项排队修改')
+  assert.ok(await page.getByRole('button',{name:'正在渲染',exact:true}).isDisabled())
+  const queued = [...jobs.values()].at(-1)
+  assert.notEqual(queued.id,running.id)
+  assert.equal(queued.status,'queued')
+  await page.locator('input[type=file]').first().setInputFiles({name:'next.png',mimeType:'image/png',buffer:highRes})
+  await page.waitForFunction(() => !document.querySelector('.generate').disabled)
+  const nextSource = [...assets.keys()].at(-1)
+  await requireCanvasImage(nextSource)
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'')
+  assert.equal(await page.locator('.console.generating').count(),0)
+  await page.getByLabel('提示词',{exact:true}).fill('正在编辑的第三张图')
+  const fresh = {...result,id:randomUUID(),unread:true}
+  assets.set(fresh.id,fresh)
+  running.results=[fresh]; running.status='succeeded'; queued.status='running'
+  const toast = page.locator('.render-complete')
+  await toast.waitFor({timeout:10000})
+  const started = Date.now()
+  await requireCanvasImage(nextSource)
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'正在编辑的第三张图')
+  await toast.waitFor({state:'detached',timeout:7000})
+  assert.ok(Date.now()-started > 4400)
+  await page.reload()
+  const newCard = rail.locator('.thumb').filter({has:page.locator('img[src*="'+fresh.id+'"]')})
+  await newCard.locator('.unread-label').waitFor()
+  assert.equal(await toast.count(),0)
+  await page.getByLabel('提示词',{exact:true}).fill('切图前的输入')
+  await newCard.click()
+  assert.equal(await page.getByLabel('提示词',{exact:true}).inputValue(),'')
+  await requireCanvasImage(fresh.id)
+  await newCard.locator('.unread-label').waitFor({state:'detached'})
+  assert.equal(fresh.unread,false)
   console.log('Workspace browser test passed: upload, zoom, pan, fit, mask, undo/redo, annotations, analysis, generation, reload, account navigation, mobile layout, uncertain submission recovery.')
 } finally {
   await browser?.close()

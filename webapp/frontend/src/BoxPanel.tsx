@@ -33,7 +33,7 @@ export function BoxPanel({ box, index, side, width, height, select, change, uplo
   }
 
   return <section className={box.xmin + box.xmax > 1 ? 'annotation-editor box-panel panel-left' : 'annotation-editor box-panel'} aria-label="立方体属性">
-    <header><strong>立方体 {index + 1}</strong><button className="ghost" onClick={close}>完成</button></header>
+    <header><strong>立方体 {index + 1}</strong></header>
     <small>拖动 ↗ 等比缩放，左右拖动 ↻ 旋转</small>
     <input key={'box:' + box.name} aria-label="立方体名称" placeholder="物品名称，例如衣柜" maxLength={80}
       defaultValue={box.name} onBlur={event => change({ ...box, name: event.target.value.trim() }, true)} />
@@ -61,7 +61,10 @@ export function BoxPanel({ box, index, side, width, height, select, change, uplo
     <div className="actions">
       <button className="secondary" onClick={() => file.current?.click()}>{design.reference_asset_id ? '更换' : '上传'}此面参考图</button>
       {design.reference_asset_id && <button className="secondary" onClick={() => edit({ reference_asset_id: null })}>移除</button>}
-      <button className="secondary" onClick={remove}>删除立方体</button>
+      <div className="box-actions">
+        <button type="button" className="box-delete" onClick={remove}>删除立方体</button>
+        <button type="button" className="box-save" onClick={close}>保存</button>
+      </div>
     </div>
   </section>
 }

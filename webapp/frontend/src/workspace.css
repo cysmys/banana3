@@ -64,6 +64,12 @@
 .box-slider output { text-align: right; }
 .box-faces { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .workbench .box-panel button { padding: 6px; }
+.box-panel .box-actions { display: flex; gap: 6px; flex: 1 0 auto; }
+.box-actions button { flex: 1 0 auto; white-space: nowrap; }
+.box-actions .box-delete { color: #ff9292; border-color: #ef6262; background: #ef626216; }
+.box-actions .box-save { color: #211805; border-color: var(--accent); background: var(--accent); font-weight: 600; }
+.box-actions .box-delete:hover { background: #ef626232; }
+.box-actions .box-save:hover { background: #ffda77; }
 .box-faces button[aria-pressed=true], .layout-preview button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
 .workbench .preview-action { padding: 8px; font-size: 13px; white-space: nowrap; }
 .layout-preview { width: min(900px, 94vw); max-height: 92dvh; background: var(--surface); color: inherit;
@@ -300,6 +306,18 @@
   border: 1px solid var(--line); border-radius: 10px; background: var(--raised); min-width: 0;
 }
 .workbench .thumb.selected { border-color: var(--accent); background: #28251e; }
+.workbench .thumb.unread {
+  border-color: #61d7ba; background: #162726; box-shadow: inset 0 0 0 1px #61d7ba44;
+}
+.thumb-detail .unread-label { color: #82ecd0; font-size: 11px; font-weight: 600; }
+.unread-label::before { content: '●'; margin-right: 5px; font-size: 9px; }
+.render-complete {
+  position: fixed; top: 62px; left: 50%; transform: translateX(-50%); z-index: 16;
+  display: flex; align-items: center; gap: 9px; pointer-events: none; white-space: nowrap;
+  border: 1px solid #376c61; border-radius: 12px; padding: 10px 18px;
+  background: #162724f5; color: #e6fff8; box-shadow: 0 6px 24px #0005; font-size: 14px;
+}
+.render-complete span { color: #82ecd0; font-weight: bold; }
 .thumb img { flex: none; width: var(--thumb); height: var(--thumb); object-fit: cover; border-radius: 6px; background: var(--canvas); }
 .thumb-detail { display: grid; gap: 3px; min-width: 0; font-size: 12px; line-height: 1.35; }
 .thumb-dimensions { color: #dce4ed; font-variant-numeric: tabular-nums; }

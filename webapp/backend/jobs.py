@@ -212,7 +212,7 @@ class JobStore:
                 usage_json, analysis_json, request_json, deadline FROM generation_jobs WHERE id=? AND owner_id=?""", (job_id, owner)).fetchone()
             if not row:
                 raise ServiceError(404, "job_not_found", "任务不存在")
-            results = [dict(r) for r in conn.execute("""SELECT id, kind, width, height, size_bytes, created_at, media_type
+            results = [dict(r, unread=bool(r["unread"])) for r in conn.execute("""SELECT id, kind, width, height, size_bytes, created_at, media_type, unread
                 FROM assets WHERE job_id=? AND owner_id=? ORDER BY created_at, id""", (job_id, owner))]
             request = json.loads(row["request_json"])
             source_id = request.get("source_asset_id")

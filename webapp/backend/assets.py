@@ -224,6 +224,7 @@ class AssetStore:
                     credits.settle(conn, owner_id, job_id)
                 for record in records:
                     self.register(conn, record)
+                    conn.execute("UPDATE assets SET unread=1 WHERE id=?", (record["id"],))
                 conn.execute("""UPDATE generation_jobs SET status='succeeded', finished_at=?, usage_json=?
                     WHERE id=? AND run_token=?""",
                     (int(time.time()), json.dumps(usage), job_id, run_token))
