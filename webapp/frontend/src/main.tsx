@@ -7,7 +7,7 @@ import { AdminServiceSettings } from './SettingsDialog'
 import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
-import { CameraPromptSettings } from './CameraPromptSettings'
+import { PromptSettings } from './CameraPromptSettings'
 import './styles.css'
 
 function message(error: unknown): string {
@@ -232,6 +232,7 @@ const adminSections = {
   promptStyles: '生成风格库', presetStyles: '转换风格库',
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
+  analysisPrompt: '智能分析提示词',
   password: '修改密码', legacy: '桌面数据导入',
 } as const
 type AdminSection = keyof typeof adminSections
@@ -263,8 +264,8 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
               <AdminServiceSettings key={section} session={session} section={section} />}
             {(section === 'promptStyles' || section === 'presetStyles') &&
               <StyleAdmin key={section} kind={section === 'promptStyles' ? 'prompt' : 'preset'} session={session} />}
-            {(section === 'cameraPrompt' || section === 'layoutPrompt') &&
-              <CameraPromptSettings key={section} session={session} layout={section === 'layoutPrompt'} />}
+            {(section === 'cameraPrompt' || section === 'layoutPrompt' || section === 'analysisPrompt') &&
+              <PromptSettings key={section} session={session} section={section} title={adminSections[section]} />}
             {section === 'legacy' && <RecordsDialog tab="legacy" session={session} />}
           </section>}
       </div>

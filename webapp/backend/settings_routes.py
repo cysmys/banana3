@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import admin_mutation, admin_session, current_session
 from webapp.backend.camera_settings import camera_prompt, save_camera_prompt
+from webapp.backend.analysis_settings import analysis_prompt, save_analysis_prompt
 from webapp.backend.layout import layout_prompt
 from webapp.backend.errors import ServiceError
 from webapp.backend import credits
@@ -75,6 +76,18 @@ def get_camera_prompt(request: Request, actor: SessionUser = Depends(admin_sessi
 @router.patch("/admin/camera-prompt")
 def update_camera_prompt(body: PromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
     return {"template": save_camera_prompt(request.app.state.assets.db, body.template)}
+
+
+@router.get("/admin/analysis-prompt")
+def get_analysis_prompt(request: Request, actor: SessionUser = Depends(admin_session)):
+    from app.api.prompt_builder import ANALYSIS_PROMPT_SUFFIX
+
+    return {"template": analysis_prompt(request.app.state.assets.db), "suffix": ANALYSIS_PROMPT_SUFFIX}
+
+
+@router.patch("/admin/analysis-prompt")
+def update_analysis_prompt(body: PromptBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    return {"template": save_analysis_prompt(request.app.state.assets.db, body.template)}
 
 
 @router.get("/admin/layout-prompt")

@@ -102,6 +102,18 @@
   background: #14171ff2; border: 1px solid #2a3040; border-radius: 12px; font-size: 12px;
 }
 .tool-options { top: 14px; left: var(--canvas-left); }
+.brush-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.brush-modes button.secondary {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px; font-size: 12px;
+}
+.brush-modes svg { width: 17px; height: 17px; }
+.brush-modes button.secondary[aria-pressed=true] {
+  color: var(--accent); border-color: currentColor; background: #f5c45114; opacity: 1;
+}
+@media (max-width: 760px) {
+  .brush-modes .lesson-focus .lesson-arrow { left: auto; right: 0; top: calc(100% + 36px); transform: none; }
+}
 .shape-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; min-width: 180px; }
 .workbench .shape-picker button {
   display: grid; justify-items: center; gap: 4px; padding: 6px; font-size: 12px;
@@ -237,12 +249,19 @@
 }
 .workbench .generate { min-width: 92px; min-height: 36px; flex: none; padding: 7px 12px; border-radius: 9px; background: var(--accent); font-weight: 700; }
 .console-error { margin: 0; font-size: 12px; }
-.camera-view-dialog {
+.analysis-dialog, .camera-view-dialog {
   width: min(526px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
   padding: 18px; border: 1px solid var(--line); border-radius: 18px;
   background: var(--surface); color: inherit; box-shadow: 0 20px 70px #0008;
 }
-.camera-view-dialog::backdrop { background: #000a; }
+.analysis-dialog::backdrop, .camera-view-dialog::backdrop { background: #000a; }
+.analysis-dialog { width: min(396px, calc(100% - 28px)); padding: 22px; }
+.analysis-dialog h2 { display: flex; align-items: center; gap: 10px; font-size: 19px; margin: 0 0 16px; }
+.analysis-dialog h2 svg { width: 24px; height: 24px; color: var(--accent); }
+.analysis-dialog p { margin: 0 0 10px; color: #ced7e3; font-size: 14px; line-height: 1.7; }
+.analysis-dialog small { font-size: 12px; color: var(--muted); }
+.analysis-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.analysis-dialog footer button { font-size: 14px; }
 .camera-view-dialog header, .camera-view-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .camera-view-dialog h2 { margin: 0; font-size: 18px; }
 .camera-view-dialog p { color: var(--muted); font-size: 13px; }
@@ -318,6 +337,9 @@
   background: #162724f5; color: #e6fff8; box-shadow: 0 6px 24px #0005; font-size: 14px;
 }
 .render-complete span { color: #82ecd0; font-weight: bold; }
+.render-complete { max-width: 94vw; white-space: normal; }
+.render-complete.failed { border-color: #935449; background: #342320; }
+.render-complete.failed span { color: #ff9c84; }
 .thumb img { flex: none; width: var(--thumb); height: var(--thumb); object-fit: cover; border-radius: 6px; background: var(--canvas); }
 .thumb-detail { display: grid; gap: 3px; min-width: 0; font-size: 12px; line-height: 1.35; }
 .thumb-dimensions { color: #dce4ed; font-variant-numeric: tabular-nums; }

@@ -26,6 +26,7 @@ let threshold = '20.00'
 let initialCredit = '20.00'
 let cameraTemplate = '向{direction}调整{angle}度。'
 let layoutTemplate = '测试布局'
+let analysisTemplate = '请仔细分析这张图片中的主要物体、背景元素以及可独立修改的局部区域/部位。'
 let previewBody
 let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
   has_key: true, key_source: 'stored', can_store_key: true }
@@ -120,6 +121,15 @@ const api = httpServer(async (req, res) => {
   if (path === `/api/admin/spending/${user.id}/details`) return json(res, 200, {
     entries: url.searchParams.get('day') === '2024-02-29' ? [
       { id: 1, created_at: 1798617600, mode: 'image_to_image', duration_seconds: 15, cents: 80, balance_cents: 1920 }] : [], more: false })
+  if (path === '/api/admin/analysis-prompt') {
+    if (role !== 'admin') return json(res, 403, {})
+    if (req.method === 'PATCH') {
+      assert.deepEqual(Object.keys(JSON.parse(body)), ['template'])
+      analysisTemplate = JSON.parse(body).template
+      return json(res, 200, { template: analysisTemplate })
+    }
+    return json(res, 200, { template: analysisTemplate, suffix: '\n固定 JSON 规则及 bbox 坐标' })
+  }
   if (path === '/api/admin/layout-prompt') {
     if (req.method === 'PATCH') layoutTemplate = JSON.parse(body).template
     return json(res, 200, { template: layoutTemplate })
@@ -297,6 +307,18 @@ try {
   await adminPage.getByRole('button', { name: '保存立体布局提示词' }).click()
   await adminPage.getByText('立体布局提示词已保存。').waitFor()
   assert.equal(layoutTemplate, '保留柜体')
+  await adminPage.getByRole('button', { name: '智能分析提示词' }).click()
+  const analysisField = adminPage.getByRole('textbox', { name: '智能分析提示词' })
+  assert.equal(await analysisField.inputValue(), analysisTemplate)
+  const promptPreview = adminPage.getByRole('region',{name:'整体提示词预览'}).locator('pre')
+  assert.equal(await promptPreview.textContent(),analysisTemplate+'\n固定 JSON 规则及 bbox 坐标')
+  assert.equal(await promptPreview.evaluate(el=>el.isContentEditable),false)
+  await analysisField.fill('优先识别柜体。')
+  assert.equal(await promptPreview.textContent(),'优先识别柜体。\n固定 JSON 规则及 bbox 坐标')
+  await adminPage.getByRole('button', { name: '保存智能分析提示词' }).click()
+  await adminPage.getByText('智能分析提示词已保存。').waitFor()
+  assert.equal(analysisTemplate, '优先识别柜体。')
+  assert.equal(await promptPreview.textContent(),analysisTemplate+'\n固定 JSON 规则及 bbox 坐标')
   await adminPage.getByRole('button', { name: '视角提示词' }).click()
   const cameraPromptField = adminPage.getByRole('textbox', { name: '视角提示词' })
   await cameraPromptField.fill('测试：机位向{direction}旋转{angle}度。')
@@ -390,8 +412,9 @@ try {
     assert.equal(await toolHint.textContent(), '画笔')
     const stripBounds = await tools.boundingBox()
     assert.ok((await toolHint.boundingBox()).x > stripBounds.x + stripBounds.width)
-    await tools.getByRole('button', { name: '橡皮擦' }).hover()
-    await page.locator('.tool-hint', { hasText: '橡皮擦' }).waitFor({ timeout: 500 })
+    assert.equal(await tools.getByRole('button', { name: '橡皮擦' }).count(), 0)
+    await tools.getByRole('button', { name: '智能分析' }).hover()
+    await page.locator('.tool-hint', { hasText: '智能分析' }).waitFor({ timeout: 500 })
     await page.mouse.move(400, 200)
     await toolHint.waitFor({ state: 'hidden', timeout: 500 })
     const [stageBox, promptBox, generateBox, railBox] = await Promise.all(
@@ -604,13 +627,20 @@ try {
   assert.equal(await alphaAt(.32, .35), 0)
   await page.keyboard.press('Control+Shift+z')
   assert.ok(await alphaAt(.32, .35))
-  await page.getByRole('button', { name: '橡皮擦' }).click()
+  const maskTools = page.getByRole('group', {name:'蒙版工具'})
+  const paintedSize = await sizeSlider.inputValue()
+  await maskTools.getByRole('button', { name: '橡皮擦' }).click()
+  assert.equal(await sizeSlider.inputValue(), paintedSize)
   await ring.waitFor({ state: 'hidden' })
   const erasePoint = await imagePoint(.32, .35)
   await page.mouse.move(...erasePoint)
   await checkRing(erasePoint)
   await sizeSlider.press('PageDown')
   await checkRing(erasePoint)
+  const erasedSize = await sizeSlider.inputValue()
+  await maskTools.getByRole('button', { name: '画笔' }).click()
+  assert.equal(await sizeSlider.inputValue(), erasedSize)
+  await maskTools.getByRole('button', { name: '橡皮擦' }).click()
   await stroke(.31, .35, .34, .35)
   assert.equal(await alphaAt(.32, .35), 0)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
@@ -652,7 +682,7 @@ try {
     const lesson = page.locator('.lesson-room')
     const press = name => lesson.getByRole('button', { name, exact: true }).click({ timeout: 5000 })
     await press('开始练习')
-    assert.equal(await lesson.locator('.toolstrip button').count(), 10)
+    assert.equal(await lesson.locator('.toolstrip button').count(), 9)
     assert.equal(await lesson.locator('.toolstrip button:enabled').count(), 1)
     await lesson.getByText('← 点击空间标注').waitFor()
     assert.ok(await lesson.locator('.lesson-arrow').evaluate(el => {
@@ -1062,13 +1092,26 @@ try {
   assert.deepEqual(savedAnnotations.get(annotationSource.id).at(-1), boxItem)
   assert.equal(await page.locator('.toolstrip button[aria-label="画质放大"]').count(), 0)
   assert.equal(await page.locator('select[aria-label="操作模式"] option[value="upscale"]').count(), 1)
-  await page.getByRole('button', { name: '智能分析' }).click()
-  await page.waitForFunction(() => !document.querySelector('.generate')?.disabled)
+  const analyzeTool = tools.getByRole('button', {name:'智能分析'})
+  const analysisDialog = page.getByRole('dialog',{name:'智能分析'})
+  const beforeAnalysis = submitted
+  await analyzeTool.click()
+  await analysisDialog.getByRole('button',{name:'取消分析'}).click()
+  await analysisDialog.waitFor({state:'hidden'})
+  assert.equal(submitted,beforeAnalysis)
+  await analyzeTool.click()
+  await analysisDialog.getByRole('button',{name:'开始分析'}).click()
+  await page.getByRole('button',{name:'正在分析'}).waitFor()
+  assert.ok(await page.locator('.generate').isDisabled())
+  await page.getByLabel('提示词',{exact:true}).press('Control+Enter')
+  assert.equal(submitted,beforeAnalysis+1)
   const analysisJob = [...jobs.values()].at(-1)
   assert.equal(analysisJob.mode, 'analyze')
   analysisJob.status = 'succeeded'
   analysisJob.analysis = [{ name: '窗户', description: '', xmin: .1, ymin: .1, xmax: .2, ymax: .2 }]
   const windowPin = page.getByRole('button',{name:'窗户',exact:true})
+  await page.locator('.render-complete').filter({hasText:'智能分析已完成，识别到 1 个区域'}).waitFor()
+  assert.ok(await page.locator('.generate').isEnabled())
   await windowPin.click({ timeout: 10000 })
   assert.equal(await windowPin.getAttribute('aria-pressed'),'true')
   assert.ok(await page.getByLabel('提示词',{exact:true}).evaluate(el=>document.activeElement===el))
@@ -1188,6 +1231,17 @@ try {
   await requireCanvasImage(fresh.id)
   await newCard.locator('.unread-label').waitFor({state:'detached'})
   assert.equal(fresh.unread,false)
+  await analyzeTool.click()
+  await analysisDialog.getByRole('button',{name:'开始分析'}).click()
+  await page.getByRole('button',{name:'分析排队中'}).waitFor()
+  const delayedAnalysis = [...jobs.values()].at(-1)
+  assert.equal(delayedAnalysis.mode,'analyze')
+  await uploadThumb.click()
+  assert.ok(await page.locator('.generate').isDisabled())
+  queued.status='succeeded'
+  delayedAnalysis.status='failed'
+  await toast.filter({hasText:'智能分析失败'}).waitFor({timeout:10000})
+  assert.ok(await page.locator('.generate').isEnabled())
   console.log('Workspace browser test passed: upload, zoom, pan, fit, mask, undo/redo, annotations, analysis, generation, reload, account navigation, mobile layout, uncertain submission recovery.')
 } finally {
   await browser?.close()

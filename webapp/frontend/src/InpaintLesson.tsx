@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { BrushControls } from './BrushControls'
 import { CanvasViewport, type EditorHandle } from './CanvasViewport'
 import type { LessonToolbar } from './LessonHub'
 import type { Asset } from './workspaceApi'
@@ -11,7 +12,7 @@ const prompt = '清除蒙版处射灯，改成吸顶灯'
 const steps = [
   ['选择画笔', '这次只换掉卧室天花板中间的射灯。点击左侧高亮的画笔，开始标记要替换的区域。'],
   ['涂抹顶部射灯', '拖动左上角滑块调整画笔大小。按住鼠标左键，沿金色虚线从灯座涂到灯头。红色区域就是蒙版。'],
-  ['选择橡皮擦', '射灯已经被蒙版覆盖。点击左侧的橡皮擦，了解如何修正涂抹范围。'],
+  ['选择橡皮擦', '射灯已经被蒙版覆盖。点击画布左上角画笔面板里的「橡皮擦」。两种工具共用一个大小滑块。'],
   ['修正蒙版范围', '如果涂到了不想修改的部分，可以用橡皮擦擦掉多余的红色蒙版，缩小修改范围。这里不用实际擦除，点击下一步即可。'],
   ['填写修改要求', '点击下方主提示词输入框，一键填入修改要求。只需说明蒙版里的物品要怎么改。'],
   ['只修改灯具', '这次只替换射灯，保留原房间的装修风格。直接点击「开始渲染」，查看吸顶灯示例效果。'],
@@ -60,12 +61,11 @@ export function InpaintLesson({ toolbar, close, complete }: {
               <circle cx="738" cy="30" r="16" />
             </g>,
           }} />
-        {toolbar({ tool: step < 2 ? 'brush' : 'erase', highlight: step === 0 || step === 2,
-          activate: () => { if (step === 0 || step === 2) go(step+1) } })}
-        {step === 1 && <div className="tool-options">
-          <label>画笔大小 <input type="range" min="4" max="220" value={brush}
-            onChange={e => setBrush(Number(e.target.value))} /> {brush}px</label>
-          <button className="secondary" onClick={() => { editor.current?.clearMask(); setMessage('') }}>清除蒙版</button>
+        {toolbar({ tool: 'brush', highlight: step === 0, activate: () => { if (step === 0) go(1) } })}
+        {step >= 1 && step <= 3 && <div className="tool-options">
+          <BrushControls lessonStep={step} mode={step === 3 ? 'eraser' : 'brush'} choose={() => go(3)}
+            size={brush} resize={setBrush} />
+          {step === 1 && <button className="secondary" onClick={() => { editor.current?.clearMask(); setMessage('') }}>清除蒙版</button>}
         </div>}
         {writing && <div className="console">
           <div className="console-head">

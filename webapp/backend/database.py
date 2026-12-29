@@ -192,6 +192,11 @@ MIGRATIONS = (
     (
         "ALTER TABLE assets ADD COLUMN unread INTEGER NOT NULL DEFAULT 0 CHECK(unread IN (0,1))",
     ),
+    (
+        """CREATE TABLE analysis_prompt_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
+        )""",
+    ),
 )
 
 

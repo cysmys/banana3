@@ -49,6 +49,14 @@ button.secondary { background: #202730; color: #d6e0ea; border-color: #394452; }
 .admin-content .card { padding: clamp(16px, 3vw, 32px); }
 .admin-content button, .admin-header button { min-height: 44px; }
 .admin-content form:not(.create-form):not(.reset-form) { max-width: 600px; }
+.analysis-preview { min-width: 0; border-top: 1px solid #303845; margin-top: 6px; padding-top: 16px; }
+.analysis-preview h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 15px; }
+.analysis-preview h3 small { border-radius: 5px; padding: 2px 7px; background: #29323e; color: #b7c5d6; font-weight: 400; }
+.analysis-preview pre {
+  margin: 0; padding: 14px; background: #10151c; border-radius: 10px; color: #c8d3df;
+  font-family: inherit; line-height: 1.75; font-size: 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46vh; overflow: auto; user-select: text;
+}
 .admin-content textarea { width: 100%; padding: 10px 12px; background: #11161c; color: inherit; border: 1px solid #394452; border-radius: 8px; font: inherit; resize: vertical; }
 .admin-content .admin-checkbox { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .admin-checkbox input { width: auto; }

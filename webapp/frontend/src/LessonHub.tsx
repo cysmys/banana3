@@ -63,7 +63,7 @@ function Target({ step, vertices, scale }: { step: number; vertices: Point[]; sc
   </g>
 }
 
-export type LessonToolbar = (practice: { activate: () => void; highlight: boolean; tool?: 'brush' | 'erase' | 'box' | 'annotate' }) => ReactNode
+export type LessonToolbar = (practice: { activate: () => void; highlight: boolean; tool?: 'brush' | 'box' | 'annotate' }) => ReactNode
 interface Props {
   introDone: boolean; toolbar: LessonToolbar; checkpoint: number
   inpaintDone: boolean; finishInpaint: () => Promise<void>

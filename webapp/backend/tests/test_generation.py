@@ -317,6 +317,46 @@ def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
         assert result["source_asset_id"] == source and fake.calls == 2
 
 
+def test_analysis_prompt_is_admin_only_and_keeps_output_rules(generation_app, bootstrap_password):
+    from app.api.prompt_builder import build_analyze_messages
+    from app.api.image_codec import pil_to_qimage
+
+    endpoint = "/api/admin/analysis-prompt"
+    default = "请仔细分析这张图片中的主要物体、背景元素以及可独立修改的局部区域/部位。"
+    custom = "优先识别衣柜和床头柜。"
+    with TestClient(generation_app) as client, TestClient(generation_app) as other:
+        headers = sign_in(client, "admin", bootstrap_password)
+        account = client.post("/api/admin/users/auto", headers=headers).json()["user"]
+        password = client.post(f"/api/admin/users/{account['id']}/copy-password", headers=headers).json()["password"]
+        other_headers = sign_in(other, account["username"], password)
+        settings = client.get(endpoint).json()
+        assert settings["template"] == default
+        suffix = settings["suffix"]
+        assert "bbox" in suffix and "JSON" in suffix
+        assert client.patch(endpoint, headers=headers, json={"template": custom, "suffix": "override"}).status_code == 422
+        assert other.get(endpoint).status_code == 403
+        assert other.patch(endpoint, headers=other_headers, json={"template": custom}).status_code == 403
+        assert client.patch(endpoint, headers=ORIGIN, json={"template": custom}).status_code == 403
+        assert client.patch(endpoint, headers=headers, json={"template": "  "}).status_code == 422
+        assert client.patch(endpoint, headers=headers, json={"template": custom}).status_code == 200
+        assert client.get(endpoint).json() == {"template": custom, "suffix": suffix}
+        source = upload(client, headers).json()["asset"]["id"]
+        assert submit(client, headers, {"mode": "analyze", "source_asset_id": source}).status_code == 202
+
+        class Capture:
+            def analyze(self, messages, width, height):
+                self.text = messages[0]["content"][0]["text"]
+                return [], {}
+
+        fake = Capture()
+        jobs = generation_app.state.jobs
+        run_claimed(jobs.claim(), jobs, generation_app.state.assets, fake)
+        desktop = build_analyze_messages(pil_to_qimage(Image.new("RGB", (8, 8))))[0]["content"][0]["text"]
+        assert desktop.startswith(default + "\n") and "bbox" in desktop
+        assert fake.text == desktop.replace(default, custom, 1)
+        assert fake.text == custom + suffix
+
+
 def test_camera_view_uses_admin_template_and_preserves_annotations(generation_app, bootstrap_password, monkeypatch):
     endpoint = "/api/admin/camera-prompt"
     with TestClient(generation_app) as client, TestClient(generation_app) as user:

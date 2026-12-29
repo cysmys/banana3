@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError, requestKey, type Session } from './api'
 import { CanvasViewport, type EditorHandle, type Tool } from './CanvasViewport'
+import { BrushControls, brushPath } from './BrushControls'
 import { WorkspaceGuide } from './WorkspaceGuide'
 import { ShapePicker } from './ShapePicker'
 import { LessonHub } from './LessonHub'
@@ -52,8 +53,7 @@ const paths: Record<string, string> = {
   clear: 'M4 17l9-11 6 5-8 9H7z M11 20h10',
   export: 'M12 3v12 M7 10l5 5 5-5 M4 17v4h16v-4',
   select: 'M5 3l14 10-7 1-3 7z',
-  brush: 'M14 4l6 3-9 10-5-4z M6 13c-4 2-1 5-4 7 6 1 9-1 9-3',
-  erase: 'M3 14l9-11 9 8-9 10H9z M8 9l9 8',
+  brush: brushPath,
   analyze: 'M9 3h6 M12 3v4 M4 9V5h4 M20 9V5h-4 M4 15v4h4 M20 15v4h-4 M9 12h6 M12 9v6',
   annotate: 'M4 5h16v14H4z M4 9h3 M17 15h3',
   box: 'M12 2L22 7.5V17L12 22 2 17V7.5Z M2 7.5L12 13 22 7.5 M12 13V22',
@@ -150,7 +150,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const submitLock = useRef(false)
   const watched = useRef(new Set<string>())
   const pollVersion = useRef(0)
-  const [completion, setCompletion] = useState<{count:number} | null>(null)
+  const analysisDialog = useRef<HTMLDialogElement>(null)
+  const [analysisSource, setAnalysisSource] = useState<string | null>(null)
+  useEffect(() => {
+    if (analysisSource) analysisDialog.current?.showModal()
+  }, [analysisSource])
+  const [completion, setCompletion] = useState<{text:string; failed:boolean} | null>(null)
   useEffect(() => {
     if (!completion) return
     const timer = window.setTimeout(() => setCompletion(null), 5000)
@@ -158,15 +163,25 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }, [completion])
   const observeJobs = useCallback((items: Job[]) => {
     let count = 0
+    const notices: string[] = []
+    let failed = false
     for (const job of items) {
-      if (job.mode === 'analyze') continue
       if (isActive(job)) watched.current.add(job.id)
       else {
         renderDrafts.current.delete(job.id)
-        if (watched.current.delete(job.id) && job.status === 'succeeded' && job.results.length) count++
+        if (!watched.current.delete(job.id)) continue
+        if (job.mode === 'analyze') {
+          if (job.status === 'succeeded') {
+            notices.push(job.analysis?.length ? '智能分析已完成，识别到 '+job.analysis.length+' 个区域' : '智能分析已完成，未识别到可修改区域')
+          } else {
+            failed = true
+            notices.push(job.status === 'timed_out' ? '智能分析超时，请重试' : '智能分析失败，请查看最近任务')
+          }
+        } else if (job.status === 'succeeded' && job.results.length) count++
       }
     }
-    if (count) setCompletion({count})
+    if (count) notices.unshift(count > 1 ? count+' 个任务已完成' : '任务已完成')
+    if (notices.length) setCompletion({text:notices.join(' · '), failed})
   }, [])
   const editorState = useRef(editor)
   editorState.current = editor
@@ -300,7 +315,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       // A slow submission must not clear text typed for the next task.
       if (submitted.version === promptVersion.current) setPrompt('')
     }
-    if (job.mode !== 'analyze') watched.current.add(job.id)
+    watched.current.add(job.id)
     observeJobs([job])
     setJobs(current => [job, ...current.filter(item => item.id !== job.id)]
       .sort((a, b) => b.created_at - a.created_at))
@@ -436,7 +451,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }
 
   async function queue(body: JobInput, localMask = false, region?: Region, draft = draftKey(mode)) {
-    if (submitLock.current || pending) return
+    if (submitLock.current || pending || activeAnalysis) return
     submitLock.current = true; setBusy(true); setError('')
     setSubmittingRender(body.mode !== 'analyze')
     const version = promptVersion.current
@@ -480,7 +495,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   }
 
   async function generate(presetStyle?: StyleChoice, previewOnly = false) {
-    if (busy || (generating && !presetStyle) || uploading || pending || previewing) return
+    if (busy || activeAnalysis || (generating && !presetStyle) || uploading || pending || previewing) return
     const taskMode = presetStyle ? 'image_to_image' : mode
     if (insufficientQuota && !previewOnly) {
       setError('剩余额度不足，无法生图，请联系管理员充值。'); return
@@ -529,7 +544,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   function openCameraView() {
     if (!asset) { setError('请先打开或生成一张图片，再设置新视角。'); return }
     if (insufficientQuota) { setError('剩余额度不足，无法生图，请联系管理员充值。'); return }
-    if (busy || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+    if (busy || activeAnalysis || uploading || pending) { setError('请先等待或处理当前任务。'); return }
     setError(''); setCameraOpen(true)
   }
 
@@ -547,8 +562,16 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (next === 'brush' || next === 'eraser') setMode('inpaint')
     if (next === 'annotate' || next === 'box') setMode('image_to_image')
   }
-  function analyze() {
+  function openAnalysis() {
     if (!asset) { setError('请先打开或选择原图。'); return }
+    if (activeAnalysis) { setError('智能分析任务已提交，请等待完成。'); return }
+    if (busy || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+    setError('')
+    setAnalysisSource(asset.id)
+  }
+  function analyze() {
+    if (!asset || activeAnalysis || busy || uploading || pending) return
+    setAnalysisSource(null)
     chooseTool('select')
     void queue({ mode: 'analyze', prompt: '', aspect_ratio: ratio, resolution, source_asset_id: asset.id })
   }
@@ -570,6 +593,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
 
   const results = recentImages(jobs)
   const active = jobs.filter(isActive).reverse().sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'))
+  const activeAnalysis = active.find(job => job.mode === 'analyze')
   const insufficientQuota = quota?.available_cny !== undefined && quota.price_cny !== undefined &&
     Number(quota.available_cny) < Number(quota.price_cny)
   const analysisJob = jobs.find(job => job.mode === 'analyze' && job.status === 'succeeded' && job.source_asset_id === asset?.id)
@@ -602,16 +626,15 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     return (
       <aside className="toolstrip" aria-label="画布工具">
         {render('select', '选择与平移', () => chooseTool('select'), toolMode === 'select')}
-        {render('brush', '画笔', () => chooseTool('brush'), toolMode === 'brush')}
-        {render('erase', '橡皮擦', () => chooseTool('eraser'), toolMode === 'eraser')}
+        {render('brush', '画笔', () => chooseTool('brush'), toolMode === 'brush' || toolMode === 'eraser')}
         <span className="tool-divider" />
-        {render('analyze', '智能分析', analyze)}
+        {render('analyze', '智能分析', openAnalysis, !!activeAnalysis)}
         {render('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
         {render('box', '立方体摆放', () => chooseTool('box'), toolMode === 'box')}
         {render('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
         {render('style', '调整风格', () => {
           if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
-          if (busy || uploading || pending) { setError('请先等待或处理当前任务。'); return }
+          if (busy || activeAnalysis || uploading || pending) { setError('请先等待或处理当前任务。'); return }
           if (!annotationReady) { setError('请先载入原图标注。'); return }
           setStylePicker('preset')
         }, stylePicker === 'preset')}
@@ -622,8 +645,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     )
   }
   return <div className="workbench">
-    {completion && <div role="status" className="render-complete">
-      <span aria-hidden="true">✓</span> {completion.count > 1 ? completion.count+' 个任务已完成' : '任务已完成'}
+    {completion && <div role="status" className={'render-complete'+(completion.failed?' failed':'')}>
+      <span aria-hidden="true">{completion.failed?'!':'✓'}</span> {completion.text}
     </div>}
     <header className="workbar">
       <div className="work-brand"><span className="mark">✦</span> AI效果图创作工作台</div>
@@ -677,8 +700,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
               <button className="secondary vertex-undo" disabled={!vertexCount}
                 onClick={() => editorHandle.current?.undo()}>撤销上一点 <kbd>Backspace</kbd></button>
             </> : <small>拖动绘制，拖动控制点调整</small>}
-          </> : <><label>画笔大小 <input type="range" min="4" max="220" value={brushSize}
-            onChange={e => setBrushSize(Number(e.target.value))} /> {brushSize}px</label>
+          </> : <><BrushControls mode={toolMode} choose={chooseTool} size={brushSize} resize={setBrushSize} />
             <button className="secondary" disabled={!editor.hasMask} onClick={() => editorHandle.current?.clearMask()}>清除蒙版</button></>}
         </div>}
         <form className={generating ? 'console generating' : 'console'} onSubmit={event => { event.preventDefault(); void generate() }}>
@@ -719,12 +741,12 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
                 onClick={() => maskInput.current?.click()}>{mask ? '更换蒙版' : '上传蒙版'}</button>}
             </div>
             {mode === 'image_to_image' && editor.annotations.length > 0 &&
-              <button className="secondary preview-action" type="button" disabled={previewing || uploading || busy || generating || !!pending}
+              <button className="secondary preview-action" type="button" disabled={previewing || uploading || busy || generating || !!activeAnalysis || !!pending}
                 onClick={() => void generate(undefined, true)}>{previewing ? '合成中…' : '发送预览'}</button>}
-            <button className="generate" disabled={busy || generating || uploading || !!pending || previewing ||
+            <button className="generate" disabled={busy || generating || !!activeAnalysis || uploading || !!pending || previewing ||
               (mode === 'image_to_image' && !!asset && !annotationReady) ||
               insufficientQuota}>
-              {generating ? '正在渲染' : '开始渲染'}</button>
+              {activeAnalysis ? (activeAnalysis.status === 'queued' ? '分析排队中' : '正在分析') : generating ? '正在渲染' : '开始渲染'}</button>
           </div>
           {mode !== 'text_to_image' && <div className="source-note">{asset ? `原图 ${asset.width} × ${asset.height}` : '请先打开原图'}
             {mode === 'inpaint' && (analysis[regionSelection] ? ' · 已选中 '+analysis[regionSelection].name : editor.hasMask ? ' · 已绘制蒙版' : mask ? ' · 蒙版已上传' : ' · 请绘制或上传蒙版')}
@@ -773,7 +795,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
             <option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label></div>
           <div className="rail-scroll">
             {pollError && <p className="error" role="alert">{pollError}</p>}
-            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{jobLabel(job)} · {statusLabels[job.status]}{job.prompt && <small className="job-prompt">{job.prompt}</small>}</div>)}
+            {active.map(job => <div className="job-item" key={job.id}><span className="job-dot" />{jobLabel(job)} · {job.mode === 'analyze' && job.status === 'running' ? '分析中' : statusLabels[job.status]}{job.prompt && <small className="job-prompt">{job.prompt}</small>}</div>)}
             {jobs.filter(job => !isActive(job) && job.status !== 'succeeded').map(job =>
               <div className="job-item" key={job.id} onContextMenu={event => {
                 event.preventDefault(); setJobMenu(jobMenu === job.id ? null : job.id)
@@ -801,6 +823,17 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         </>}
       </aside>
     </div>
+    {asset && analysisSource === asset.id && <dialog ref={analysisDialog} className="analysis-dialog"
+      aria-modal="true" aria-labelledby="analysis-title" onClose={()=>setAnalysisSource(null)}>
+      <h2 id="analysis-title"><Icon name="analyze" />智能分析</h2>
+      <p>AI 将识别当前图片中的家具、墙面等可修改区域，并用呼吸点和名称标出位置。</p>
+      <p>分析完成后，点击一个点，输入修改要求或上传参考图，再点击「开始渲染」。</p>
+      <small>分析期间暂时无法渲染，原图不会被修改。</small>
+      <footer>
+        <button type="button" className="secondary" onClick={()=>analysisDialog.current?.close()}>取消分析</button>
+        <button type="button" disabled={busy || !!activeAnalysis || uploading || !!pending} onClick={analyze}>开始分析</button>
+      </footer>
+    </dialog>}
     {recordsTab && <RecordsDialog key={recordsTab} tab={recordsTab} session={session}
       onClose={() => setRecordsTab(null)} onRestore={restore} />}
     {stylePicker && <StylePicker key={stylePicker} kind={stylePicker} onClose={() => setStylePicker(null)}
@@ -810,9 +843,9 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         else void generate(style)
       }} />}
     {preview && preview.body.source_asset_id === asset?.id && <LayoutPreview data={preview.data}
-      disabled={generating || uploading || !!pending || insufficientQuota} close={() => setPreview(null)}
+      disabled={generating || !!activeAnalysis || uploading || !!pending || insufficientQuota} close={() => setPreview(null)}
       send={() => { setPreview(null); void queue(preview.body) }} />}
-    {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={busy || uploading || !!pending || insufficientQuota}
+    {cameraOpen && asset && <CameraViewDialog assetId={asset.id} disabled={busy || !!activeAnalysis || uploading || !!pending || insufficientQuota}
       onClose={() => setCameraOpen(false)} onApply={applyCameraView} />}
     {helpOpen && <LessonHub introDone={introDone} toolbar={toolbar} checkpoint={lesson}
       boxDone={boxDone} finishBox={async () => {

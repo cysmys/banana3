@@ -40,20 +40,25 @@ def build_ratio_and_res_constraint(
     return f"画面比例严格保持 {ratio_text}，{res_desc}。"
 
 
-def build_analyze_messages(base_image: QImage) -> List[dict]:
+DEFAULT_ANALYSIS_PROMPT = "请仔细分析这张图片中的主要物体、背景元素以及可独立修改的局部区域/部位。"
+
+
+ANALYSIS_PROMPT_SUFFIX = (
+    "\n严格仅返回一个合法的 JSON 数组（不要输出任何额外解释文字或 Markdown 注释），"
+    "列出 5 到 10 个最有代表性的物体或部位。\n"
+    "每个元素必须严格遵循如下格式：\n"
+    '[{"name": "橱柜", "desc": "浅米色现代定制厨房橱柜组，包括吊柜与地柜", "bbox": [ymin, xmin, ymax, xmax]}]\n'
+    "其中：\n"
+    "1. `name` 使用简洁准确的中文名称；\n"
+    "2. `desc` 用一句简洁中文概括该部位当前的颜色、材质与外观特征；\n"
+    "3. `bbox` 为 [ymin, xmin, ymax, xmax]，采用 0 到 1000 的整数归一化坐标（左上角为 [0,0]，右下角为 [1000,1000]）。"
+)
+
+
+def build_analyze_messages(base_image: QImage, *, prompt: str = DEFAULT_ANALYSIS_PROMPT) -> List[dict]:
     """构造【智能分析画面物体与部位】的多模态消息列表（含部位名称、简短外观描述与 0~1000 归一化框）。"""
     data_url = qimage_to_data_url(base_image, max_edge=MAX_API_IMAGE_EDGE)
-    instruction = (
-        "请仔细分析这张图片中的主要物体、背景元素以及可独立修改的局部区域/部位。\n"
-        "严格仅返回一个合法的 JSON 数组（不要输出任何额外解释文字或 Markdown 注释），"
-        "列出 5 到 10 个最有代表性的物体或部位。\n"
-        "每个元素必须严格遵循如下格式：\n"
-        '[{"name": "橱柜", "desc": "浅米色现代定制厨房橱柜组，包括吊柜与地柜", "bbox": [ymin, xmin, ymax, xmax]}]\n'
-        "其中：\n"
-        "1. `name` 使用简洁准确的中文名称；\n"
-        "2. `desc` 用一句简洁中文概括该部位当前的颜色、材质与外观特征；\n"
-        "3. `bbox` 为 [ymin, xmin, ymax, xmax]，采用 0 到 1000 的整数归一化坐标（左上角为 [0,0]，右下角为 [1000,1000]）。"
-    )
+    instruction = prompt + ANALYSIS_PROMPT_SUFFIX
     return [
         {
             "role": "user",

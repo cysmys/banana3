@@ -9,6 +9,7 @@ import time
 from PIL import Image, ImageChops, ImageDraw
 from app.core.models import EditMode, GenerateParams, SpatialAnnotation
 from webapp.backend.camera_settings import camera_prompt
+from webapp.backend.analysis_settings import analysis_prompt
 from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
 from webapp.backend.errors import ServiceError
@@ -132,7 +133,7 @@ def build_analysis_messages(body: GenerationBody, owner: str, assets: AssetStore
     from app.api.prompt_builder import build_analyze_messages
 
     image = load_canvas_image(assets.read(owner, str(body.source_asset_id)), "invalid_source", "原图不可用")
-    return build_analyze_messages(image), image.width(), image.height()
+    return build_analyze_messages(image, prompt=analysis_prompt(assets.db)), image.width(), image.height()
 
 
 def run_claimed(job: dict, jobs: JobStore, assets: AssetStore, provider) -> None:
