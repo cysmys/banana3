@@ -28,19 +28,26 @@ async function decodePhoto(file: File): Promise<DecodedPhoto> {
 const encode = (canvas: HTMLCanvasElement, type: string) =>
   new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, 0.86))
 
-export async function preparePhoto(file: File, maxEdge: number): Promise<File> {
+export type Crop = { x: number; y: number; width: number; height: number }
+export type ChooseCrop = (photo: DecodedPhoto) => Promise<Crop | null>
+
+export function preparePhoto(file: File, maxEdge: number): Promise<File>
+export function preparePhoto(file: File, maxEdge: number, choose: ChooseCrop): Promise<File | null>
+export async function preparePhoto(file: File, maxEdge: number, choose?: ChooseCrop): Promise<File | null> {
   const decoded = await decodePhoto(file)
   const canvas = document.createElement('canvas')
   try {
-    const longest = Math.max(decoded.width, decoded.height)
-    if (longest <= maxEdge && file.type !== 'image/png') return file
+    const area = choose ? await choose(decoded) : { x: 0, y: 0, width: decoded.width, height: decoded.height }
+    if (!area) return null
+    const longest = Math.max(area.width, area.height)
+    if (!choose && longest <= maxEdge && file.type !== 'image/png') return file
     const scale = Math.min(1, maxEdge / longest)
-    canvas.width = Math.max(1, Math.round(decoded.width * scale))
-    canvas.height = Math.max(1, Math.round(decoded.height * scale))
+    canvas.width = Math.max(1, Math.round(area.width * scale))
+    canvas.height = Math.max(1, Math.round(area.height * scale))
     const context = canvas.getContext('2d')
     if (!context) throw new Error('无法创建图片处理画布。')
     context.imageSmoothingQuality = 'high'
-    context.drawImage(decoded.image, 0, 0, canvas.width, canvas.height)
+    context.drawImage(decoded.image, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height)
   } finally {
     decoded.close()
   }

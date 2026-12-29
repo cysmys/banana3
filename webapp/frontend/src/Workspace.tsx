@@ -14,6 +14,7 @@ import { StylePicker, type StyleChoice, type StyleKind } from './StylePicker'
 import { assetDownloadUrl, assetFilename, retryLocalImage, thumbnailUrl, getJobs, isActive, lookupJob, modeLabels, statusLabels, submitJob, uploadAsset,
   type Asset, type CameraView, type Job, type JobInput, type Region, type Mode } from './workspaceApi'
 import { MAX_UPLOAD_BYTES, PHOTO_TYPES, preparePhoto } from './photoUpload'
+import { ReferenceCrop, type CropRequest } from './ReferenceCrop'
 import './workspace.css'
 
 const errors: Record<string, string> = {
@@ -57,7 +58,6 @@ const paths: Record<string, string> = {
   analyze: 'M9 3h6 M12 3v4 M4 9V5h4 M20 9V5h-4 M4 15v4h4 M20 15v4h-4 M9 12h6 M12 9v6',
   annotate: 'M4 5h16v14H4z M4 9h3 M17 15h3',
   box: 'M12 2L22 7.5V17L12 22 2 17V7.5Z M2 7.5L12 13 22 7.5 M12 13V22',
-  edit: 'M4 20l5-1L21 7l-4-4L5 15z M14 6l4 4',
   camera: 'M7 7l2-3h6l2 3h4v12H3V7z M15 13a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
   help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.4 2.65Q12 12.4 12 14 M12 17h.01',
 }
@@ -135,6 +135,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   const renderDrafts = useRef(new Map<string, {draft: string; text: string}>())
   const pendingDraft = useRef<{key: string; draft: string; text: string; version: number} | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [crop, setCrop] = useState<CropRequest | null>(null)
+  useEffect(() => () => crop?.resolve(null), [crop])
   const [guide, setGuide] = useState<number | null>(session.user.guide_status === 'new' ? 0 : null)
   const [helpOpen, setHelpOpen] = useState(false)
   const [lesson, setLesson] = useState(session.user.annotation_lesson ?? 0)
@@ -407,12 +409,17 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     if (resetPrompt) setPromptStyle(null)
   }
   async function uploadReference(file: File): Promise<string | null> {
+    if (uploading) return null
     if (!PHOTO_TYPES.includes(file.type)) {
       setError('请选择 JPG、PNG 或 WebP 图片。'); return null
     }
     setUploading(true); setError('')
     try {
-      const photo = await preparePhoto(file, 800)
+      const photo = await preparePhoto(file, 800, source => new Promise(resolve => {
+        if (!mounted.current) return resolve(null)
+        setCrop({ source, resolve })
+      }))
+      if (!photo || !mounted.current) return null
       if (photo.size > MAX_UPLOAD_BYTES) throw new Error('处理后的参考图超过 20 MiB。')
       const uploaded = await uploadAsset(photo, 'upload', csrf)
       return uploaded.id
@@ -631,7 +638,6 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         {render('analyze', '智能分析', openAnalysis, !!activeAnalysis)}
         {render('annotate', '空间标注', () => chooseTool('annotate'), toolMode === 'annotate')}
         {render('box', '立方体摆放', () => chooseTool('box'), toolMode === 'box')}
-        {render('edit', '图片编辑', () => changeMode('image_to_image'), mode === 'image_to_image')}
         {render('style', '调整风格', () => {
           if (!asset) { setError('请先打开或生成一张图片，再调整风格。'); return }
           if (busy || activeAnalysis || uploading || pending) { setError('请先等待或处理当前任务。'); return }
@@ -871,6 +877,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       void apiRequest('/auth/guide', { method: 'POST', csrf, body: { status } })
         .catch(() => { if (mounted.current) setError('引导状态未保存，下次登录可能再次显示。可通过右上角问号重试。') })
     }} />}
+    {crop && <ReferenceCrop source={crop.source} resolve={area => { crop.resolve(area); setCrop(null) }} />}
     {quotaNotice && guide === null && <div className="quota-notice" role="status">
       <span>剩余额度 {quotaLabel(quota)}，请及时充值。</span>
       <button className="secondary" aria-label="关闭额度提醒" onClick={() => setQuotaNotice(false)}>关闭</button>

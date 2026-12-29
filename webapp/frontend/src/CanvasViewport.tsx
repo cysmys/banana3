@@ -37,10 +37,11 @@ interface Props {
   onError: (message: string) => void; regions: Region[]; selectedRegion?: number; onRegion?: (index: number) => void
   uploadReference: (file: File) => Promise<string | null>
 }
+const ANNOTATION_DRAG_THRESHOLD = 5 // CSS pixels, independent of image zoom
 type Drag = { id: number; kind: 'pan'; x: number; y: number } |
   { id: number; kind: 'stroke'; last: Point } |
   { id: number; kind: 'draw'; start: Point } |
-  { id: number; kind: 'annotation'; index: number; start: Point; original: Annotation; handle: number }
+  { id: number; kind: 'annotation'; index: number; start: Point; original: Annotation; handle: number; press?: Point }
 
 export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasViewport(
   { asset, onOpen, onDropFile, tool, shape, brushSize, onEditorChange, onAnnotationsChange, onError, regions, selectedRegion, onRegion, uploadReference, onVertexCount, practice }, ref,
@@ -132,9 +133,12 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
     },
     deleteSelected,
   }))
+  // Replacing a reference image must not reset text still being edited.
+  const savedName = annotations[selected]?.name ?? ''
+  const savedDescription = annotations[selected]?.description ?? ''
   useEffect(() => {
-    setName(annotations[selected]?.name ?? ''); setDescription(annotations[selected]?.description ?? '')
-  }, [selected, annotations])
+    setName(savedName); setDescription(savedDescription)
+  }, [selected, savedName, savedDescription])
   function updatePolygon(points: Point[]) {
     polygonRef.current = points
     setPolygon(points)
@@ -213,6 +217,7 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
   }
   const bounded = (p: Point): Point => [clamp(p[0]), clamp(p[1])]
   function capture(event: ReactPointerEvent<HTMLDivElement>, next: Drag) {
+    if (next.kind === 'annotation') next.press = [event.clientX, event.clientY]
     event.preventDefault(); drag.current = next; event.currentTarget.setPointerCapture(event.pointerId)
   }
   function down(event: ReactPointerEvent<HTMLDivElement>) {
@@ -318,6 +323,11 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
       const v = viewRef.current
       apply({ ...v, x: v.x + event.clientX - d.x, y: v.y + event.clientY - d.y, fit: false })
       drag.current = { ...d, x: event.clientX, y: event.clientY }; return
+    }
+    if (d.kind === 'annotation' && d.press) {
+      if (Math.hypot(event.clientX - d.press[0], event.clientY - d.press[1]) < ANNOTATION_DRAG_THRESHOLD) return
+      // After activation, allow fine adjustments even back near the press point.
+      delete d.press
     }
     const p = bounded(position(event))
     if (d.kind === 'stroke') {
@@ -480,7 +490,8 @@ export const CanvasViewport = forwardRef<EditorHandle, Props>(function CanvasVie
           instance.setAnnotations(next)
         })
       }} />}
-    {!practice && tool === 'annotate' && selected >= 0 && annotations[selected] && <div className="annotation-editor">
+    {!practice && (tool === 'annotate' || tool === 'select') && annotations[selected] &&
+      annotations[selected].shape !== 'box' && <div className="annotation-editor">
       <strong>标注 {selected + 1}</strong>
       <input aria-label="标注名称" placeholder="物品名称" maxLength={80} value={name} onChange={e => setName(e.target.value)} />
       <textarea aria-label="标注描述" placeholder="位置与物品要求" maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} />
