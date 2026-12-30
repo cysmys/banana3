@@ -16,6 +16,7 @@ if (!browserPath) throw new Error('Set NB_TEST_BROWSER to a Chrome/Chromium exec
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
 const admin = { id: randomUUID(), username: 'admin', role: 'admin', enabled: true, created_at: 1 }
+let manualUrl = 'https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh'
 const user = { id: randomUUID(), username: 'user001', role: 'user', enabled: true, created_at: 1, guide_status: 'new' }
 const assets = new Map(), assetData = new Map(), jobs = new Map(), keys = new Map()
 const savedAnnotations = new Map()
@@ -121,6 +122,11 @@ const api = httpServer(async (req, res) => {
   if (path === `/api/admin/spending/${user.id}/details`) return json(res, 200, {
     entries: url.searchParams.get('day') === '2024-02-29' ? [
       { id: 1, created_at: 1798617600, mode: 'image_to_image', duration_seconds: 15, cents: 80, balance_cents: 1920 }] : [], more: false })
+  if (path === '/api/help-link') return json(res, 200, {url:manualUrl})
+  if (path === '/api/admin/help-link' && role === 'admin' && req.method === 'PATCH') {
+    manualUrl = JSON.parse(body).url
+    return json(res, 200, {url:manualUrl})
+  }
   if (path === '/api/admin/analysis-prompt') {
     if (role !== 'admin') return json(res, 403, {})
     if (req.method === 'PATCH') {
@@ -368,6 +374,12 @@ try {
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
   assert.equal(await adminPage.locator('.canvas-stage, .generate').count(), 0)
   assert.equal(adminRequests.includes('/api/jobs'), false)
+  await adminPage.getByRole('button', {name:'图文帮助'}).click()
+  const manualField = adminPage.getByLabel('图文帮助链接')
+  assert.equal(await manualField.inputValue(), manualUrl)
+  await manualField.fill('https://example.org/new-help')
+  await adminPage.getByRole('button', {name:'保存链接'}).click()
+  await adminPage.getByText('图文帮助链接已保存。').waitFor()
   await adminPage.close()
 
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
@@ -377,7 +389,7 @@ try {
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const guide = page.locator('.workspace-guide')
   const guideButton = name => guide.getByRole('button', { name })
-  const help = page.getByRole('button', { name: '帮助中心' })
+  const help = page.getByRole('button', { name: '帮助中心', exact: true })
   await guide.getByText('欢迎使用 AI效果图创作工作台').waitFor()
   await guideButton('开始体验').click()
   for (const title of ['认识左侧工具栏', '从一张毛坯图开始', '描述你想要的效果', '在最近任务里接着创作', '设置自己的登录密码']) {
@@ -433,6 +445,11 @@ try {
   await rail.getByRole('button', { name: '折叠任务栏' }).click()
   assert.ok((await canvas.boundingBox()).width > expandedWidth)
   await help.click()
+  assert.equal(await help.innerText(), '帮助中心')
+  const manual = page.getByRole('link', { name: /图文帮助/ })
+  await manual.waitFor()
+  assert.equal(await manual.getAttribute('href'), 'https://example.org/new-help')
+  assert.equal(await manual.getAttribute('target'), '_blank')
   await page.getByRole('button', { name: /工作台基础介绍/ }).click()
   await guideButton('开始体验').click()
   for (let i = 0; i < 3; i++) await guideButton('下一步').click()

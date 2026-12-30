@@ -317,6 +317,24 @@ def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
         assert result["source_asset_id"] == source and fake.calls == 2
 
 
+def test_help_link_permissions_and_validation(generation_app, bootstrap_password):
+    endpoint = "/api/admin/help-link"
+    custom = {"url": "https://example.org/help?doc=1#intro"}
+    with TestClient(generation_app) as client, TestClient(generation_app) as other:
+        assert other.get("/api/help-link").status_code == 401
+        headers = sign_in(client, "admin", bootstrap_password)
+        assert client.get("/api/help-link").json()["url"] == "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
+        account = client.post("/api/admin/users/auto", headers=headers).json()["user"]
+        password = client.post(f"/api/admin/users/{account['id']}/copy-password", headers=headers).json()["password"]
+        other_headers = sign_in(other, account["username"], password)
+        assert other.patch(endpoint, headers=other_headers, json=custom).status_code == 403
+        assert client.patch(endpoint, headers=ORIGIN, json=custom).status_code == 403
+        assert client.patch(endpoint, headers=headers, json=custom).json() == custom
+        for url in ("", "javascript:alert(1)", "http://example.org", "https://name:password@example.org"):
+            assert client.patch(endpoint, headers=headers, json={"url": url}).status_code == 422
+        assert other.get("/api/help-link").json() == custom
+
+
 def test_analysis_prompt_is_admin_only_and_keeps_output_rules(generation_app, bootstrap_password):
     from app.api.prompt_builder import build_analyze_messages
     from app.api.image_codec import pil_to_qimage

@@ -5,6 +5,17 @@
 .lesson-dialog p { color: #b5c1d0; line-height: 1.7; }
 .lesson-menu { width: min(480px, 94vw); padding: 24px; }
 .lesson-menu p { margin: 20px 0 8px; font-size: 13px; }
+.lesson-manual {
+  display: flex; align-items: center; gap: 14px; padding: 16px; margin-top: 16px;
+  color: #211a0b; background: linear-gradient(110deg, #ffda80, var(--accent));
+  border-radius: 12px; text-decoration: none;
+}
+.lesson-manual:hover { filter: brightness(1.07); }
+.lesson-manual:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.workbench .lesson-manual svg { width: 28px; height: 28px; }
+.lesson-manual strong { font-size: 18px; }
+.lesson-manual small { display: block; margin-top: 4px; color: #50401a; font-size: 13px; overflow-wrap: anywhere; }
+.lesson-manual span:last-child { margin-left: auto; font-size: 24px; }
 .workbench .lesson-link { display: flex; gap: 12px; justify-content: space-between; align-items: center;
   background: #1c232d; border: 1px solid #343f50; width: 100%; text-align: left; color: inherit; padding: 16px; border-radius: 12px; }
 .workbench .lesson-link:hover { border-color: var(--accent); }

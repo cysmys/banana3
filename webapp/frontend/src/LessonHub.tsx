@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { CanvasViewport, type EditorHandle } from './CanvasViewport'
 import { bounds, rectangle, type Annotation, type Point } from './editor'
 import { ShapePicker } from './ShapePicker'
+import { ManualLink } from './HelpLink'
 import { StylePicker } from './StylePicker'
 import type { Asset } from './workspaceApi'
 import './lesson.css'
@@ -172,6 +173,7 @@ export function LessonHub({ introDone, toolbar, checkpoint, close, intro, save, 
     onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
     {menu ? <>
       <header><h2>帮助中心</h2><button className="ghost" onClick={close} aria-label="关闭帮助中心">✕</button></header>
+      <ManualLink />
       <p>快速入门</p>
       <button className="lesson-link" onClick={intro}><span>工作台基础介绍<small>认识工具栏、画布、最近任务与账号设置</small></span>
         <b>{introDone ? '重新查看' : '开始查看'} →</b></button>

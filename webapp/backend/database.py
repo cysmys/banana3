@@ -197,6 +197,11 @@ MIGRATIONS = (
             id INTEGER PRIMARY KEY CHECK(id=1), template TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE help_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), manual_url TEXT NOT NULL
+        )""",
+    ),
 )
 
 

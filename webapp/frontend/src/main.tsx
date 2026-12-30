@@ -8,6 +8,7 @@ import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
 import { PromptSettings } from './CameraPromptSettings'
+import { HelpLinkSettings } from './HelpLink'
 import './styles.css'
 
 function message(error: unknown): string {
@@ -233,6 +234,7 @@ const adminSections = {
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
   analysisPrompt: '智能分析提示词',
+  helpLink: '图文帮助',
   password: '修改密码', legacy: '桌面数据导入',
 } as const
 type AdminSection = keyof typeof adminSections
@@ -259,6 +261,7 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
           section === 'password' ? <PasswordForm session={session} onChange={onChange} /> :
           <section className="card" aria-label={adminSections[section]}>
             <h2>{adminSections[section]}</h2>
+            {section === 'helpLink' && <HelpLinkSettings csrf={session.csrf_token} />}
             {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} />}
             {(section === 'provider' || section === 'billing') &&
               <AdminServiceSettings key={section} session={session} section={section} />}

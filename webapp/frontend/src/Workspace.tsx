@@ -671,7 +671,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
         <button className="ghost quota-pill" onClick={() => void refreshQuota(true)} title="点击刷新剩余额度">
           剩余额度：{quotaLabel(quota)}</button>
-        <button className="ghost guide-help" aria-label="帮助中心" title="帮助中心" onClick={() => setHelpOpen(true)}><Icon name="help" /></button>
+        <button className="ghost guide-help" onClick={() => setHelpOpen(true)}><Icon name="help" />帮助中心</button>
         <details className="account-menu"><summary>设置 · {session.user.username}</summary>
           <div className="account-pop">
             <button className="secondary" onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); onPanel('password') }}>修改密码</button>

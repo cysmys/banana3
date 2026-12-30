@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Query
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr
 
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import admin_mutation, admin_session, current_session
@@ -17,6 +17,30 @@ from webapp.backend.errors import ServiceError
 from webapp.backend import credits
 
 router = APIRouter(prefix="/api")
+DEFAULT_MANUAL_URL = "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
+
+
+class HelpLinkBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: HttpUrl
+
+
+@router.get("/help-link")
+def get_help_link(request: Request, actor: SessionUser = Depends(current_session)):
+    with request.app.state.assets.db.connection() as conn:
+        row = conn.execute("SELECT manual_url FROM help_settings WHERE id=1").fetchone()
+    return {"url": row["manual_url"] if row else DEFAULT_MANUAL_URL}
+
+
+@router.patch("/admin/help-link")
+def update_help_link(body: HelpLinkBody, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    if body.url.scheme != "https" or body.url.username or body.url.password:
+        raise ServiceError(422, "invalid_help_link", "请填写不含账号密码的 HTTPS 链接")
+    url = str(body.url)
+    with request.app.state.assets.db.transaction() as conn:
+        conn.execute("""INSERT INTO help_settings (id, manual_url) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET manual_url=excluded.manual_url""", (url,))
+    return {"url": url}
 
 
 class PreferenceBody(BaseModel):

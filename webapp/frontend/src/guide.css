@@ -1,4 +1,8 @@
-.workbench .guide-help { padding: 7px; border-radius: 50%; color: #d9e3ef; }
+.workbench .ghost.guide-help {
+  color: var(--accent); background: #f5c45110; border-color: #f5c45150;
+  white-space: nowrap; font-weight: 600;
+}
+.workbench .ghost.guide-help:hover:not(:disabled) { background: #f5c45122; border-color: var(--accent); }
 .workbench .guide-help svg { width: 20px; height: 20px; }
 .workbench .workbar .bar-group { flex-wrap: wrap; }
 .workspace-guide {
