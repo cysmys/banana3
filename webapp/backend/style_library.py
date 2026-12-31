@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from webapp.backend.assets import normalize_image
+from webapp.backend.image_cache import revalidate_image
 from webapp.backend.auth_routes import admin_mutation, admin_session, current_session
 from webapp.backend.errors import ServiceError
 from webapp.backend.http_safety import MAX_STYLE_PREVIEW_BASE64, MAX_STYLE_PREVIEW_BYTES
@@ -127,7 +129,8 @@ def style_preview(kind: StyleKind, index: int, request: Request):
         row = conn.execute("SELECT preview FROM web_styles WHERE kind=? AND position=?", (kind, index)).fetchone()
     if not row or row["preview"] is None:
         raise ServiceError(404, "style_preview_missing", "风格预览不存在")
-    return Response(row["preview"], media_type="image/jpeg")
+    preview = row["preview"]
+    return revalidate_image(request, Response(preview, media_type="image/jpeg"), hashlib.sha256(preview).hexdigest())
 
 
 @router.get("/admin/styles/{kind}", dependencies=[Depends(admin_session)])

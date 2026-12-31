@@ -4,7 +4,7 @@ import math
 
 from PIL import Image, ImageChops, ImageDraw
 
-from app.api.pillow_codec import pil_to_data_url
+from app.api.pillow_codec import GUIDE_QUALITY, pil_to_data_url
 from webapp.backend.jobs import BoxAnnotation
 from webapp.backend.room import room_vertices
 
@@ -163,7 +163,7 @@ def layout_messages(body, owner, assets, raw, preview_labels=None):
                     body.style_prompt, build_ratio_and_res_constraint(body.aspect_ratio, body.resolution, source)]
     content = [{"type": "text", "text": "\n".join(filter(None, requirements))}]
     for image in (base, guide):
-        url = pil_to_data_url(image)
+        url = pil_to_data_url(image, fmt="JPEG", quality=GUIDE_QUALITY, sharp_edges=True)
         content.append({"type": "image_url", "image_url": {"url": url}})
     for index, asset_id in references:
         with Image.open(io.BytesIO(assets.read(owner, str(asset_id)))) as photo:

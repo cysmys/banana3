@@ -47,7 +47,8 @@ def bytes_to_qimage(raw_bytes: bytes) -> QImage:
         return pil_to_qimage(img)
 
 
-def qimage_to_data_url(qimg: QImage, max_edge: int = 0, fmt: str = "PNG", quality: int = 85) -> str:
+def qimage_to_data_url(qimg: QImage, max_edge: int = 0, fmt: str = "PNG", quality: int = 85,
+                       *, sharp_edges: bool = False, preserve_alpha: bool = False) -> str:
     """
     将 QImage 编码为标准图片 Data URL，默认使用 PNG。
     若指定 `max_edge > 0` 且图像最长边超过该阈值，则按比例缩放以控制请求载荷大小。
@@ -55,7 +56,9 @@ def qimage_to_data_url(qimg: QImage, max_edge: int = 0, fmt: str = "PNG", qualit
     pil_img = qimage_to_pil(qimg)
     if max_edge > 0 and max(pil_img.size) > max_edge:
         pil_img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-    return pil_to_data_url(pil_img, fmt=fmt, quality=quality)
+    if preserve_alpha and pil_img.getextrema()[3][0] < 255:
+        fmt = "PNG"
+    return pil_to_data_url(pil_img, fmt=fmt, quality=quality, sharp_edges=sharp_edges)
 
 
 def has_effective_mask(mask_qimg: Optional[QImage]) -> bool:

@@ -6,6 +6,7 @@ from typing import Dict, List, Optional
 from PySide6.QtGui import QImage
 
 from app.api.camera_prompt import DEFAULT_CAMERA_PROMPT
+from app.api.pillow_codec import PHOTO_QUALITY, GUIDE_QUALITY
 from app.api.image_codec import (
     MAX_API_IMAGE_EDGE,
     compose_guided_and_bw_mask,
@@ -55,9 +56,18 @@ ANALYSIS_PROMPT_SUFFIX = (
 )
 
 
-def build_analyze_messages(base_image: QImage, *, prompt: str = DEFAULT_ANALYSIS_PROMPT) -> List[dict]:
+def _model_image(image: QImage, compact: bool, *, guide: bool = False) -> str:
+    if not compact:
+        return qimage_to_data_url(image, max_edge=MAX_API_IMAGE_EDGE)
+    return qimage_to_data_url(image, max_edge=MAX_API_IMAGE_EDGE, fmt="JPEG",
+                              quality=GUIDE_QUALITY if guide else PHOTO_QUALITY,
+                              sharp_edges=guide, preserve_alpha=True)
+
+
+def build_analyze_messages(base_image: QImage, *, prompt: str = DEFAULT_ANALYSIS_PROMPT,
+                           compact: bool = False) -> List[dict]:
     """构造【智能分析画面物体与部位】的多模态消息列表（含部位名称、简短外观描述与 0~1000 归一化框）。"""
-    data_url = qimage_to_data_url(base_image, max_edge=MAX_API_IMAGE_EDGE)
+    data_url = _model_image(base_image, compact)
     instruction = prompt + ANALYSIS_PROMPT_SUFFIX
     return [
         {
@@ -82,6 +92,7 @@ def build_generation_messages(
     annotation_references: Optional[dict[int, QImage]] = None,
     camera_prompt_template: str = DEFAULT_CAMERA_PROMPT,
     camera_subject: str = "",
+    compact: bool = False,
 ) -> List[dict]:
     """
     根据当前工作模式、画布底图、画笔涂抹层和智能点选部位，构造精准的 OpenAI 兼容多模态消息体。
@@ -115,7 +126,7 @@ def build_generation_messages(
         region_parts.append(f'指定的"{params.selected_region_name}"部位')
     region_label = "及".join(region_parts) if region_parts else "目标局部区域"
 
-    base_url = qimage_to_data_url(base_image, max_edge=MAX_API_IMAGE_EDGE)
+    base_url = _model_image(base_image, compact)
 
     # 水平机位改视角：只改变左右方位，不要求俯仰变化或局部蒙版编辑。
     if params.camera_direction in ("左侧", "右侧") and 1 <= params.camera_angle <= 90:
@@ -224,7 +235,7 @@ def build_generation_messages(
     # 空间标注：原图与编号框引导图成对发送，所有标注仅存在于引导副本。
     if annotations:
         guide_qimg = annotation_guide_image if annotation_guide_image is not None else compose_spatial_annotation_guide(base_image, annotations)
-        guide_url = qimage_to_data_url(guide_qimg, max_edge=MAX_API_IMAGE_EDGE)
+        guide_url = _model_image(guide_qimg, compact, guide=True)
         reference_qimg = (annotation_reference_image if annotation_reference_image is not None
                           else QImage(params.annotation_reference_path) if params.annotation_reference_path else QImage())
         reference_url = (
@@ -265,10 +276,8 @@ def build_generation_messages(
     # 场景 4：局部重绘（有画笔涂抹或点选部位，或处于 INPAINT 模式且存在目标）
     if (params.mode == EditMode.INPAINT and has_local_target) or has_local_target:
         guided_qimg, bw_qimg = compose_guided_and_bw_mask(base_image, brush_mask, selected_bboxes)
-        guided_url = qimage_to_data_url(guided_qimg, max_edge=MAX_API_IMAGE_EDGE)
-        bw_url = qimage_to_data_url(bw_qimg, max_edge=MAX_API_IMAGE_EDGE)
-
         if mask_strategy == MaskSendStrategy.DUAL_BW_MASK:
+            bw_url = qimage_to_data_url(bw_qimg, max_edge=MAX_API_IMAGE_EDGE)
             image_guide_note = (
                 "图片说明：第一张图是原始完整底图；第二张图是黑白二值遮罩 Mask 图，其中白色区域代表允许修改的目标选区，黑色区域必须完全锁定保持不变。\n"
             )
@@ -277,6 +286,7 @@ def build_generation_messages(
                 {"type": "image_url", "image_url": {"url": bw_url}},
             ]
         elif mask_strategy == MaskSendStrategy.SINGLE_GUIDED:
+            guided_url = _model_image(guided_qimg, compact, guide=True)
             image_guide_note = (
                 "图片说明：附图是带半透明红色高亮区域的视觉引导图，红色标记仅用于指示需要局部重绘的目标位置。\n"
             )
@@ -285,6 +295,7 @@ def build_generation_messages(
             ]
         else:
             # 默认 DUAL_GUIDED：原图 + 半透明红色视觉引导图
+            guided_url = _model_image(guided_qimg, compact, guide=True)
             image_guide_note = (
                 "图片说明：第一张图是原始无遮挡高清底图；第二张图是视觉引导图，其中半透明红色高亮区域（含红框范围）仅用于精确定位需要局部修改的目标区域。\n"
             )

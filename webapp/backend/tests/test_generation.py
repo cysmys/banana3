@@ -182,6 +182,30 @@ def test_modes_idempotency_and_results(generation_app, bootstrap_password):
         assert submit(client, headers, {"mode": "upscale", "source_asset_id": source}).status_code == 422
 
 
+def test_compact_photo_and_lossless_masks():
+    from app.api.image_codec import pil_to_qimage
+    from app.api.prompt_builder import build_analyze_messages, build_generation_messages
+    from app.core.models import EditMode, GenerateParams, MaskSendStrategy
+
+    photo = pil_to_qimage(Image.new("RGB", (1800, 900), "white"))
+    transparent = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    transparent.putpixel((4, 4), (255, 0, 0, 255))
+    mask = pil_to_qimage(transparent)
+    for source, fmt, size in [(photo, "JPEG", (1500, 750)), (mask, "PNG", (32, 32))]:
+        url = build_analyze_messages(source, compact=True)[0]["content"][1]["image_url"]["url"]
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as image:
+            assert (image.format, image.size) == (fmt, size)
+            if fmt == "PNG":
+                assert image.convert("RGBA").tobytes() == transparent.tobytes()
+    base = pil_to_qimage(Image.new("RGB", (32, 32), "white"))
+    messages = build_generation_messages(GenerateParams(prompt="test", mode=EditMode.INPAINT),
+                                         base, mask, [], MaskSendStrategy.DUAL_BW_MASK, compact=True)
+    urls = [part["image_url"]["url"] for part in messages[0]["content"] if part["type"] == "image_url"]
+    assert urls[0].startswith("data:image/jpeg") and urls[1].startswith("data:image/png")
+    with Image.open(io.BytesIO(base64.b64decode(urls[1].split(",")[1]))) as image:
+        assert image.getpixel((4, 4))[0] == 255 and image.getpixel((5, 4))[0] == 0
+
+
 def test_main_reference_dispatch(generation_app, bootstrap_password):
     class Capture(FakeProvider):
         def generate(self, messages):
@@ -206,7 +230,7 @@ def test_main_reference_dispatch(generation_app, bootstrap_password):
             run_claimed(jobs.claim(), jobs, generation_app.state.assets, fake)
             assert fake.calls == 1
             urls = [part["image_url"]["url"] for part in fake.content if part["type"] == "image_url"]
-            assert len(urls) == expected and urls[-1].startswith("data:image/jpeg")
+            assert len(urls) == expected and all(u.startswith("data:image/jpeg;base64,") for u in urls)
             assert "窗户" in fake.content[0]["text"] and "参考图" in fake.content[-2]["text"]
             if mode == "inpaint":
                 assert "蒙版内" in fake.content[-2]["text"]
@@ -301,13 +325,17 @@ def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
                 return super().generate(messages)
             def analyze(self, messages, width, height):
                 assert (width, height) == (100, 80)
+                assert messages[0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
                 self.calls += 1
                 return [{"name": "沙发", "description": "浅色", "xmin": .1, "ymin": .2,
                          "xmax": .7, "ymax": .8}], {}
         fake = Capture()
         run_claimed(job, jobs, assets, fake)
         assert jobs.get(job["owner_id"], job["id"])["status"] == "succeeded"
-        assert len([b for b in fake.messages[0]["content"] if b["type"] == "image_url"]) == 2
+        urls = [b["image_url"]["url"] for b in fake.messages[0]["content"] if b["type"] == "image_url"]
+        assert len(urls) == 2 and all(u.startswith("data:image/jpeg;base64,") for u in urls)
+        preview = client.post("/api/layout-preview", headers=headers, json=body).json()
+        assert [image["url"] for image in preview["images"]] == urls
         response = submit(client, headers, {"mode": "analyze", "source_asset_id": source})
         assert response.status_code == 202
         job = jobs.claim()
@@ -430,6 +458,7 @@ def test_camera_view_uses_admin_template_and_preserves_annotations(generation_ap
         run_claimed(job, jobs, assets, fake)
         assert jobs.get(job["owner_id"], job["id"])["status"] == "succeeded"
         text, image = messages_sent[0]["content"]
+        assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
         assert "保持家具布局，向左侧调整75度。拍摄主体为电视柜。" in text["text"]
         assert "沙发" not in text["text"]
         assert image["type"] == "image_url"
@@ -493,6 +522,7 @@ def test_box_preview_matches_dispatch_and_checks_ownership(generation_app, boots
         assert len(preview["images"]) == 4
         assert "背景墙" in str(preview["labels"]) and "背面（不可见）" in str(preview["labels"])
         urls = [image["url"] for image in preview["images"]]
+        assert all(u.startswith("data:image/jpeg;base64,") for u in urls)
         assert urls[0] != urls[1]
         with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as image:
             assert image.getpixel((330, 240))[0] < 250

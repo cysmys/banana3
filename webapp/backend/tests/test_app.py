@@ -11,7 +11,10 @@ from webapp.backend.settings import WebSettings
 
 def test_health_and_independent_data_directory(tmp_path, bootstrap_password):
     data_dir = tmp_path / "web-data"
-    app = create_app(WebSettings(data_dir), frontend_dir=tmp_path / "no-build",
+    frontend = tmp_path / "frontend"
+    (frontend / "assets").mkdir(parents=True)
+    (frontend / "assets/room-AbC12345.webp").write_bytes(b"test")
+    app = create_app(WebSettings(data_dir), frontend_dir=frontend,
                      bootstrap_password=bootstrap_password)
     assert not data_dir.exists()
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
@@ -20,6 +23,8 @@ def test_health_and_independent_data_directory(tmp_path, bootstrap_password):
         assert response.json()["status"] == "ok"
         assert response.headers["X-Request-ID"]
         assert data_dir.is_dir()
+        assert "immutable" in client.get("/assets/room-AbC12345.webp").headers["cache-control"]
+        assert response.headers["cache-control"] == "no-store"
         missing = client.get("/api/missing")
         assert missing.status_code == 404
         assert missing.json()["error"]["request_id"] == missing.headers["X-Request-ID"]

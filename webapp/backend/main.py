@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -122,7 +123,10 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
             f"img-src 'self' data: blob:{r2_origin}; connect-src 'self'; object-src 'none'; "
             "base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
         if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
+        elif response.status_code == 200 and re.fullmatch(r"/assets/[\w-]+-[\w-]{8}\.webp", request.url.path):
+            # Vite's hashed public lesson images change URL whenever their contents change.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
     def error_response(request: Request, status: int, code: str, message: str) -> JSONResponse:

@@ -23,7 +23,7 @@ class FakeS3:
     def put_object(self, *, Bucket, Key, Body, ContentType, CacheControl):
         if self.unavailable:
             raise OSError("unavailable")
-        assert Bucket == "test-images" and CacheControl == "private, no-store"
+        assert Bucket == "test-images" and CacheControl == "private, max-age=40, must-revalidate"
         self.objects[Key] = (ContentType, Body if isinstance(Body, bytes) else Body.read())
 
     def generate_presigned_url(self, method, *, Params, ExpiresIn):
@@ -66,7 +66,13 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         content = f"/api/assets/{asset_id}/content"
         thumb = f"/api/assets/{asset_id}/thumbnail"
         assert ENDPOINT in client.get("/api/health").headers["Content-Security-Policy"]
-        assert client.get(content).status_code == 200
+        for path in (thumb, content):
+            initial = client.get(path)
+            assert initial.status_code == 200 and initial.headers["vary"] == "Cookie"
+            conditional = {"If-None-Match": initial.headers["etag"]}
+            cached = client.get(path, headers=conditional)
+            assert cached.status_code == 304 and not cached.content
+            assert "private" in cached.headers["cache-control"]
         assets = app.state.assets
         mirror = R2CopyWorker(assets, app.state.r2_store)
         fake.unavailable = True
@@ -79,11 +85,19 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         fake.unavailable = False
         assert mirror.copy_next()
         assert not mirror.copy_next()
+        monkeypatch.setattr("webapp.backend.r2_storage.monotonic", lambda: 1)
         original_link = client.get(content)
         assert original_link.status_code == 307 and original_link.headers["Location"].startswith(ENDPOINT)
         assert original_link.headers["Location"].endswith("image.webp?signed=example")
         assert fake.objects[R2Store.object_key(owner, asset_id, False, "image/webp")][0] == "image/webp"
         assert original_link.headers["Cache-Control"] == "no-store"
+        assert client.get(content).status_code == 307
+        assert len(fake.links) == 1
+        monkeypatch.setattr("webapp.backend.r2_storage.monotonic", lambda: 42)
+        assert client.get(content).status_code == 307
+        assert len(fake.links) == 2
+        assert client.get(content).status_code == 307
+        assert len(fake.links) == 2
         assert client.get(thumb).headers["Location"].endswith("thumbnail.jpg?signed=example")
         assert client.get(f"{content}?download=true").status_code == 307
         assert fake.links[-1]["ResponseContentDisposition"] == f'attachment; filename="{asset_id}.webp"'
@@ -118,9 +132,9 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         created = client.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})
         assert created.status_code == 201
         client.cookies.clear()
-        assert client.get(content).status_code == 401
+        assert client.get(content, headers=conditional).status_code == 401
         login(client, "artist", password)
-        assert client.get(content).status_code == 404
+        assert client.get(content, headers=conditional).status_code == 404
         assert client.get(thumb).status_code == 404
 
 

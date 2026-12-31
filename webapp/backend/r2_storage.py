@@ -6,7 +6,9 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from time import monotonic
 from uuid import UUID
 
 from webapp.backend.assets import AssetStore, IMAGE_EXTENSIONS, thumbnail_type
@@ -14,6 +16,9 @@ from webapp.backend.errors import ServiceError
 
 logger = logging.getLogger(__name__)
 LINK_SECONDS = 120
+# A reused link plus browser freshness must stay within the signed URL lifetime.
+REUSE_SECONDS = LINK_SECONDS // 3
+IMAGE_CACHE = f"private, max-age={REUSE_SECONDS}, must-revalidate"
 
 
 @dataclass(frozen=True)
@@ -50,6 +55,14 @@ class R2Store:
         self.settings = settings
         self.client = client
 
+        @lru_cache(maxsize=512)
+        def preview_link(key: str, session: str, window: int) -> str:
+            # Session and time window partition the cache, never the URL or object key.
+            return client.generate_presigned_url("get_object", Params={"Bucket": settings.bucket, "Key": key},
+                                                 ExpiresIn=LINK_SECONDS)
+
+        self.preview_link = preview_link
+
     @classmethod
     def from_settings(cls, settings: R2Settings):
         import boto3
@@ -73,13 +86,13 @@ class R2Store:
     def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes, media_type: str, kind: str) -> None:
         with path.open("rb") as original:
             self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, False, media_type),
-                                   Body=original, ContentType=media_type, CacheControl="private, no-store")
+                                   Body=original, ContentType=media_type, CacheControl=IMAGE_CACHE)
         preview_type = thumbnail_type(kind, media_type)
         self.client.put_object(Bucket=self.settings.bucket, Key=self.object_key(owner, asset, True, preview_type),
-                               Body=thumbnail, ContentType=preview_type, CacheControl="private, no-store")
+                               Body=thumbnail, ContentType=preview_type, CacheControl=IMAGE_CACHE)
 
     def delivery_url(self, assets: AssetStore, owner: str, asset: str, *,
-                     thumbnail: bool = False, download: bool = False) -> str | None:
+                     session: str, thumbnail: bool = False, download: bool = False) -> str | None:
         with assets.db.connection() as conn:
             ready = conn.execute("""SELECT a.media_type, a.kind FROM r2_asset_copies r JOIN assets a ON a.id=r.asset_id
                 WHERE a.id=? AND a.owner_id=? AND r.target=? AND r.ready=1""",
@@ -92,7 +105,10 @@ class R2Store:
         if download:
             args["ResponseContentDisposition"] = f'attachment; filename="{UUID(asset)}{IMAGE_EXTENSIONS[media_type]}"'
         try:
-            url = self.client.generate_presigned_url("get_object", Params=args, ExpiresIn=LINK_SECONDS)
+            if download:
+                url = self.client.generate_presigned_url("get_object", Params=args, ExpiresIn=LINK_SECONDS)
+            else:
+                url = self.preview_link(args["Key"], session, int(monotonic() // REUSE_SECONDS))
         except Exception:
             logger.warning("R2 link generation failed. Serving the local copy.")
             return None

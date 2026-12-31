@@ -104,7 +104,7 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore, preview
         params.camera_angle = body.camera_view.angle
         return build_generation_messages(params, source, None, [],
                                          camera_prompt_template=camera_prompt(assets.db),
-                                         camera_subject=body.camera_view.subject)
+                                         camera_subject=body.camera_view.subject, compact=True)
     reference = (load_canvas_image(assets.read(owner, str(body.reference_asset_id)), "invalid_reference", "参考图不可用")
                  if body.reference_asset_id else None)
     references = {}
@@ -114,7 +114,7 @@ def build_messages(body: GenerationBody, owner: str, assets: AssetStore, preview
                                                   "invalid_reference", "参考图不可用")
     messages = build_generation_messages(params, source, mask, [], annotations=annotations,
                                          annotation_guide_image=guide, annotation_reference_image=reference,
-                                         annotation_references=references)
+                                         annotation_references=references, compact=True)
     # Annotated edits already include the overall reference in the shared builder.
     if reference is not None and not annotations:
         content = messages[0]["content"]
@@ -133,7 +133,7 @@ def build_analysis_messages(body: GenerationBody, owner: str, assets: AssetStore
     from app.api.prompt_builder import build_analyze_messages
 
     image = load_canvas_image(assets.read(owner, str(body.source_asset_id)), "invalid_source", "原图不可用")
-    return build_analyze_messages(image, prompt=analysis_prompt(assets.db)), image.width(), image.height()
+    return build_analyze_messages(image, prompt=analysis_prompt(assets.db), compact=True), image.width(), image.height()
 
 
 def run_claimed(job: dict, jobs: JobStore, assets: AssetStore, provider) -> None:

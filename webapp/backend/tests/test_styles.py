@@ -37,7 +37,11 @@ def test_style_catalog_import_edit_and_permissions(auth_app, bootstrap_password,
         headers = {**origin, "X-CSRF-Token": response.json()["csrf_token"]}
         choices = client.get("/api/admin/styles/prompt").json()["styles"]
         assert choices[0]["has_preview"] and not choices[1]["has_preview"]
-        original_web_preview = client.get("/api/styles/prompt/0/preview").content
+        image_path = "/api/styles/prompt/0/preview"
+        response = client.get(image_path)
+        conditional = {"If-None-Match": response.headers["etag"]}
+        assert client.get(image_path, headers=conditional).status_code == 304
+        original_web_preview = response.content
         assert Image.open(io.BytesIO(original_web_preview)).size == (800, 400)
         assert client.get("/api/styles/prompt/1/preview").status_code == 404
         item = {"name": "现代风格", "category": "客厅", "prompt": "新增提示词", "preview_base64": replacement}
@@ -46,7 +50,8 @@ def test_style_catalog_import_edit_and_permissions(auth_app, bootstrap_password,
         assert client.patch("/api/admin/styles/prompt/0", headers=headers, json=invalid).status_code == 415
         assert client.get("/api/styles/prompt").json()["styles"] == choices
         assert client.patch("/api/admin/styles/prompt/0", headers=headers, json=item).status_code == 200
-        edited_preview = client.get("/api/styles/prompt/0/preview")
+        edited_preview = client.get(image_path, headers=conditional)
+        assert edited_preview.status_code == 200 and edited_preview.headers["etag"] != response.headers["etag"]
         assert edited_preview.headers["content-type"] == "image/jpeg"
         assert Image.open(io.BytesIO(edited_preview.content)).size == (500, 250)
         assert client.get("/api/styles/prompt").json()["styles"][0]["prompt"] == item["prompt"]

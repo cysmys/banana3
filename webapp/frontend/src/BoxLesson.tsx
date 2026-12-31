@@ -9,9 +9,9 @@ import { place, floorAnchor, type Room } from './room'
 import type { Asset } from './workspaceApi'
 import type { LessonToolbar } from './LessonHub'
 
-const photo = new URL('./lesson/suite.png', import.meta.url).href
-const layout = new URL('./lesson/suite-layout.png', import.meta.url).href
-export const suiteResult = new URL('./lesson/suite-result.png', import.meta.url).href
+const photo = new URL('./lesson/suite.webp', import.meta.url).href
+const layout = new URL('./lesson/suite-layout.webp', import.meta.url).href
+export const suiteResult = new URL('./lesson/suite-result.webp', import.meta.url).href
 const asset: Asset = { id: 'practice-suite', width: 1680, height: 945, kind: 'upload', size_bytes: 2031902, created_at: 0 }
 const {width: w, height: h} = asset
 // Normalized inside the photo, excluding the calibration dialog's margins.

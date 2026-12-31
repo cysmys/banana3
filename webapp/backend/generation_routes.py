@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from webapp.backend.assets import thumbnail_type
+from webapp.backend.image_cache import revalidate_image
 from webapp.backend.auth import SessionUser
 from webapp.backend.auth_routes import current_session, mutation_session
 from webapp.backend.errors import ServiceError
@@ -58,13 +59,16 @@ def asset_content(asset_id: UUID, request: Request, download: bool = False, loca
     record = assets.get(actor.user_id, asset)
     r2 = request.app.state.r2_store
     if r2 and not local:
-        url = r2.delivery_url(assets, actor.user_id, asset, download=download)
+        url = r2.delivery_url(assets, actor.user_id, asset, session=actor.token_hash, download=download)
         if url:
             return RedirectResponse(url)
     path = assets.path(actor.user_id, asset, record["media_type"])
     if not path.is_file():
         raise ServiceError(404, "asset_unavailable", "图片文件不可用")
-    return FileResponse(path, media_type=record["media_type"], filename=path.name if download else None)
+    response = FileResponse(path, media_type=record["media_type"], filename=path.name if download else None)
+    if download or record["kind"] == "mask":
+        return response
+    return revalidate_image(request, response, f"{asset}-{path.suffix[1:]}")
 
 
 @router.get("/assets/{asset_id}/thumbnail")
@@ -74,12 +78,13 @@ def asset_thumbnail(asset_id: UUID, request: Request, local: bool = False,
     asset = str(asset_id)
     r2 = request.app.state.r2_store
     if r2 and not local:
-        url = r2.delivery_url(assets, actor.user_id, asset, thumbnail=True)
+        url = r2.delivery_url(assets, actor.user_id, asset, session=actor.token_hash, thumbnail=True)
         if url:
             return RedirectResponse(url)
     data = assets.thumbnail(actor.user_id, asset)
     record = assets.get(actor.user_id, asset)
-    return Response(data, media_type=thumbnail_type(record["kind"], record["media_type"]))
+    response = Response(data, media_type=thumbnail_type(record["kind"], record["media_type"]))
+    return revalidate_image(request, response, f"{asset}-thumb-v1")
 
 
 @router.get("/assets/{asset_id}/annotations")

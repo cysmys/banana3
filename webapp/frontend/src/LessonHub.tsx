@@ -9,8 +9,8 @@ import './lesson.css'
 import { InpaintLesson, ceilingResult } from './InpaintLesson'
 import { BoxLesson, suiteResult } from './BoxLesson'
 
-const room = new URL('./lesson/bedroom.png', import.meta.url).href
-const result = new URL('./lesson/example.png', import.meta.url).href
+const room = new URL('./lesson/bedroom.webp', import.meta.url).href
+const result = new URL('./lesson/example.webp', import.meta.url).href
 const asset: Asset = { id: 'practice', kind: 'upload', width: 1680, height: 945, size_bytes: 2044224, created_at: 0 }
 const wall = { ...rectangle([.255, .16], [.66, .82], 'rect'), name: '卧室背景墙', description: '卧室背景墙' }
 // Clockwise around the cabinet, measured on the supplied annotated photo.

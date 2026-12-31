@@ -4,9 +4,9 @@ import { CanvasViewport, type EditorHandle } from './CanvasViewport'
 import type { LessonToolbar } from './LessonHub'
 import type { Asset } from './workspaceApi'
 
-const original = new URL('./lesson/spotlight.png', import.meta.url).href
-const maskExample = new URL('./lesson/spotlight-mask.png', import.meta.url).href
-export const ceilingResult = new URL('./lesson/ceiling-light.png', import.meta.url).href
+const original = new URL('./lesson/spotlight.webp', import.meta.url).href
+const maskExample = new URL('./lesson/spotlight-mask.webp', import.meta.url).href
+export const ceilingResult = new URL('./lesson/ceiling-light.webp', import.meta.url).href
 const asset: Asset = { id: 'practice-light', kind: 'upload', width: 1526, height: 860, size_bytes: 1818274, created_at: 0 }
 const prompt = '清除蒙版处射灯，改成吸顶灯'
 const steps = [
