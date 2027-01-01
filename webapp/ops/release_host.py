@@ -60,7 +60,11 @@ def snapshots(rain):
     return result
 
 
-def release(site, phase, rev, run, hashes, archive):
+def health_request(host):
+    return urllib.request.Request("http://127.0.0.1:8765/api/health", headers={"Host": host})
+
+
+def release(site, phase, rev, run, hashes, archive, host):
     import fcntl
     require(site in ("rain", "oracle") and re.fullmatch("[0-9a-f]{40}", rev)
             and re.fullmatch("[0-9a-f]{32}", run), "Bad release parameters")
@@ -85,6 +89,9 @@ def release(site, phase, rev, run, hashes, archive):
         require(Path("/proc", pid, "cwd").resolve() == app, "Unexpected working directory")
         require(counts(data)[0] > 0, "Missing users")
     check()
+    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with local.open(health_request(host), timeout=5) as response:
+        require(json.load(response)["status"] == "ok", "Preflight health check failed")
     front = "webapp/frontend/dist/"
     def verify(root):
         for name, sha in hashes.items():
@@ -173,7 +180,7 @@ def release(site, phase, rev, run, hashes, archive):
             command("sudo", "-n", "systemctl", "start", service)
     for _ in range(30):
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8765/api/health", timeout=2) as response:
+            with local.open(health_request(host), timeout=2) as response:
                 if json.load(response)["status"] == "ok":
                     break
         except OSError:

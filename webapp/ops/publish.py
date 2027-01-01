@@ -56,7 +56,7 @@ def ssh(site, phase, rev, run, hashes, archive):
            "-o", "ServerAliveInterval=20", "-i", os.environ[prefix + "_KEY"],
            user + "@" + host, "python3 -B -"]
     source = Path(__file__).with_name("release_host.py").read_bytes()
-    args = site, phase, rev, run, hashes, archive if phase == "prepare" else b""
+    args = site, phase, rev, run, hashes, archive if phase == "prepare" else b"", host
     subprocess.run(cmd, input=source + b"\nrelease(*" + repr(args).encode() + b")\n", check=True)
     if phase == "apply":
         direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))

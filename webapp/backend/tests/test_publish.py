@@ -5,6 +5,12 @@ import pytest
 from webapp.ops import publish, release_host
 
 
+def test_origin_checked_health():
+    req = release_host.health_request("192.0.2.1")
+    assert req.host == "127.0.0.1:8765"
+    assert req.get_header("Host") == "192.0.2.1"
+
+
 @pytest.mark.parametrize("fail", [None, "rain", "oracle"])
 def test_backup_barrier(monkeypatch, fail):
     calls = []
