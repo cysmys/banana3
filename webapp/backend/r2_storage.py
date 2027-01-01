@@ -19,6 +19,7 @@ LINK_SECONDS = 120
 # A reused link plus browser freshness must stay within the signed URL lifetime.
 REUSE_SECONDS = LINK_SECONDS // 3
 IMAGE_CACHE = f"private, max-age={REUSE_SECONDS}, must-revalidate"
+DEFAULT_NAMESPACE = "banana3"
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class R2Settings:
     bucket: str
     access_key: str = field(repr=False)
     secret_key: str = field(repr=False)
+    namespace: str = DEFAULT_NAMESPACE
 
     @classmethod
     def from_env(cls):
@@ -35,19 +37,23 @@ class R2Settings:
                 "NB_WEB_R2_ENDPOINT", "NB_WEB_R2_BUCKET",
                 "NB_WEB_R2_ACCESS_KEY_ID", "NB_WEB_R2_SECRET_ACCESS_KEY",
             )
-        ))
+        ), namespace=os.environ.get("NB_WEB_R2_NAMESPACE", DEFAULT_NAMESPACE).strip())
         if not any((settings.endpoint, settings.bucket, settings.access_key, settings.secret_key)):
             return None
         endpoint = r"https://[a-f0-9]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com"
         if (not re.fullmatch(endpoint, settings.endpoint)
                 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", settings.bucket)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", settings.namespace)
+                or settings.namespace == "banana3-backups"
                 or not settings.access_key or not settings.secret_key):
             raise ValueError("Invalid or incomplete R2 settings")
         return settings
 
     @property
     def target(self) -> str:
-        return f"{self.endpoint}/{self.bucket}"
+        # Existing production copy rows use the bucket URL alone.
+        bucket_url = f"{self.endpoint}/{self.bucket}"
+        return bucket_url if self.namespace == DEFAULT_NAMESPACE else f"{bucket_url}/{self.namespace}"
 
 
 class R2Store:
@@ -77,11 +83,10 @@ class R2Store:
         )
         return cls(settings, client)
 
-    @staticmethod
-    def object_key(owner: str, asset: str, thumbnail: bool, media_type: str | None = None) -> str:
+    def object_key(self, owner: str, asset: str, thumbnail: bool, media_type: str | None = None) -> str:
         default_type = "image/jpeg" if thumbnail else "image/png"
         variant = ("thumbnail" if thumbnail else "image") + IMAGE_EXTENSIONS[media_type or default_type]
-        return f"banana3/assets/{UUID(owner)}/{UUID(asset)}/{variant}"
+        return f"{self.settings.namespace}/assets/{UUID(owner)}/{UUID(asset)}/{variant}"
 
     def upload(self, owner: str, asset: str, path: Path, thumbnail: bytes, media_type: str, kind: str) -> None:
         with path.open("rb") as original:

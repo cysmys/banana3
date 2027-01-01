@@ -47,13 +47,19 @@ def login(client, username, password):
 
 @pytest.fixture
 def r2_env(monkeypatch):
+    monkeypatch.delenv("NB_WEB_R2_NAMESPACE", raising=False)
     monkeypatch.setenv("NB_WEB_R2_ENDPOINT", ENDPOINT)
     monkeypatch.setenv("NB_WEB_R2_BUCKET", "test-images")
     monkeypatch.setenv("NB_WEB_R2_ACCESS_KEY_ID", "example-access")
     monkeypatch.setenv("NB_WEB_R2_SECRET_ACCESS_KEY", "example-secret")
 
 
-def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_password, monkeypatch, r2_env):
+@pytest.mark.parametrize("namespace", [None, "banana3-rain-test"])
+def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_password, monkeypatch, r2_env, namespace):
+    if namespace:
+        monkeypatch.setenv("NB_WEB_R2_NAMESPACE", namespace)
+    root = namespace or "banana3"
+    assert R2Settings.from_env().target == ENDPOINT + "/test-images" + ("/" + namespace if namespace else "")
     fake = FakeS3()
     monkeypatch.setattr(R2Store, "from_settings", classmethod(lambda cls, settings: cls(settings, fake)))
     app = create_app(WebSettings(tmp_path / "web", cookie_secure=False, allowed_origins=("http://testserver",)),
@@ -89,7 +95,8 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         original_link = client.get(content)
         assert original_link.status_code == 307 and original_link.headers["Location"].startswith(ENDPOINT)
         assert original_link.headers["Location"].endswith("image.webp?signed=example")
-        assert fake.objects[R2Store.object_key(owner, asset_id, False, "image/webp")][0] == "image/webp"
+        assert fake.objects[f"{root}/assets/{owner}/{asset_id}/image.webp"][0] == "image/webp"
+        assert f"/{root}/assets/" in original_link.headers["Location"]
         assert original_link.headers["Cache-Control"] == "no-store"
         assert client.get(content).status_code == 307
         assert len(fake.links) == 1
@@ -122,7 +129,8 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         assert client.get(f"{result_path}/thumbnail").headers["Location"].endswith("thumbnail.webp?signed=example")
         assert client.get(f"{result_path}/content?download=true").status_code == 307
         assert fake.links[-1]["ResponseContentDisposition"] == f'attachment; filename="{result_id}.webp"'
-        key = R2Store.object_key(owner, result_id, False, "image/webp")
+        key = f"{root}/assets/{owner}/{result_id}/image.webp"
+        assert all(name.startswith(f"{root}/assets/") for name in fake.objects)
         assert fake.objects[key] == ("image/webp", local_result.content)
         mask = assets.save(owner, png(), "mask")
         assert not mirror.copy_next()
@@ -136,6 +144,13 @@ def test_r2_upload_generation_delivery_and_local_fallback(tmp_path, bootstrap_pa
         login(client, "artist", password)
         assert client.get(content, headers=conditional).status_code == 404
         assert client.get(thumb).status_code == 404
+
+
+@pytest.mark.parametrize("namespace", ["", "../banana3", "test/other", "banana3-backups"])
+def test_r2_rejects_unsafe_namespace(r2_env, monkeypatch, namespace):
+    monkeypatch.setenv("NB_WEB_R2_NAMESPACE", namespace)
+    with pytest.raises(ValueError, match="R2 settings"):
+        R2Settings.from_env()
 
 
 def test_r2_rejects_untrusted_endpoint(r2_env, monkeypatch):
