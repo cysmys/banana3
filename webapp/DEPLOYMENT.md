@@ -1,5 +1,21 @@
 # Web 部署与恢复
 
+## 已部署双站的日常更新
+
+先运行离线测试，提交并推送到 GitHub main。在项目根目录设置当前终端的环境变量。按目标提供 `NB_RELEASE_RAIN_IP`、`NB_RELEASE_RAIN_KEY` 或 `NB_RELEASE_ORACLE_IP`、`NB_RELEASE_ORACLE_KEY`，分别是 IPv4 地址和本机私钥文件绝对路径。双站需要两组。可用 `NB_RELEASE_SSH` 指定已验证主机指纹的 SSH 客户端路径。不要把凭据或本机配置提交到仓库。
+
+```powershell
+# 三条命令按目标选一条
+.\.venv-web\Scripts\python.exe -B webapp/ops/publish.py rain
+.\.venv-web\Scripts\python.exe -B webapp/ops/publish.py oracle
+.\.venv-web\Scripts\python.exe -B webapp/ops/publish.py both
+```
+
+- 仅适用于现有两台 Linux 主机。脚本要求本机 HEAD 与远端 main 一致、app 和 webapp 干净，使用现有前端依赖构建到临时目录。只传输允许的 Python 模块、依赖清单和新前端产物。雨云按文件校验部署，甲骨文使用服务器 Git 快进。数据、站点环境和风格目录保留。修改数据库模块或后端依赖清单、删除雨云模块等需另做升级评估。
+- 所选站点全部预检、双份加密备份及还原演练通过后才开始应用。双站先雨云，公网校验通过再更新甲骨文。只在后端运行文件改变时短暂停服。应在无写入时发布，勿并行启动多次。备份为在线快照，快照后新写入不在该快照内。
+- 失败后先核对两站服务、实际版本和备份报告。顺序更新不保证跨站原子回退。前站成功、后站失败时可单独修复后站。不要回滚用户库或重置 Git。需要回退时通过新提交恢复代码，检查数据库兼容性后再发布。
+- 甲骨文记录在 `~/banana3-releases`，雨云在 `/opt/banana3/releases`。按发布编号保留暂存包、备份快照编号、更新记录及直接替换文件的旧副本。当前清单为 `current.json`。不自动清理，定期检查磁盘。
+
 ## 本机使用
 
 在项目根目录使用 PowerShell。需要 Python 3.10+、Node.js 和 npm。以下命令安装项目声明的依赖，构建前端。

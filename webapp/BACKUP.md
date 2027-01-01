@@ -1,5 +1,9 @@
 # 第一阶段 · 生产自动备份与恢复手册
 
+## 雨云测试站发布前备份
+
+雨云仅在发布时执行独立备份，以下甲骨文定时器和仓库说明不适用于雨云。雨云 root 运行 `/opt/banana3/backup/run run`，随后运行 `/opt/banana3/backup/run drill`。包装脚本使用独立 Restic 口令文件 `/etc/banana3/backup.password`、本地目录 `/var/backups/banana3-rain`、R2 前缀 `banana3-backups/rain-test-v1` 和主机标识 `banana3-rain`。服务设置加密密钥在雨云自己的 service.env。两项密钥需分别异地安全保管，不能用甲骨文密钥代替。仅在新目录进行恢复，严禁再次初始化已有仓库。恢复命令使用本机包装脚本加 `restore --target r2 --snapshot 完整快照编号 --destination 全新绝对路径`。当前没有雨云定时清理任务。
+
 ## 范围和边界
 
 - Linux 上运行独立的 systemd 一次性任务，不绑定 Uvicorn 进程，不启动生图或副本同步线程。源码为 `tools/managed_backup.py`，服务和定时器模板在 `ops/`。
