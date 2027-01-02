@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import ssl
+import time
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ from app.api.response_parser import extract_images_from_response, extract_text_f
 from app.core.usage_log import extract_response_usage
 
 from webapp.backend.generation_settings import GenerationSettings
+from webapp.backend.generation_errors import safe_identifier
 
 
 class ProviderError(Exception):
@@ -110,6 +112,8 @@ def safe_usage(payload: dict, headers, secret: str = "") -> dict:
             result[key] = str(value)
     for key in ("quota_unit", "quota_currency", "actual_cost_currency", "request_id"):
         value = extracted.get(key)
+        if key == "request_id" and not safe_identifier(value, secret):
+            continue
         if value and (not secret or secret not in str(value)) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", str(value)):
             result[key] = str(value)
     return result
@@ -120,6 +124,14 @@ class ImageProvider:
         self.settings = settings
 
     def _request(self, messages: list[dict], model: str, extra: dict | None = None) -> tuple[dict, dict]:
+        self.upstream_status = self.upstream_id = None
+        started = time.monotonic()
+        try:
+            return self._send(messages, model, extra)
+        finally:
+            self.upstream_ms = round((time.monotonic() - started) * 1000)
+
+    def _send(self, messages: list[dict], model: str, extra: dict | None) -> tuple[dict, dict]:
         if not self.settings.configured:
             raise ProviderError("provider_unconfigured")
         payload = build_chat_payload(model, messages, extra)
@@ -132,6 +144,11 @@ class ImageProvider:
                 with client.stream("POST", url, json=payload, headers={
                     "Authorization": "Bearer " + self.settings.api_key, "Accept-Encoding": "identity"
                 }) as response:
+                    self.upstream_status = response.status_code
+                    for header in ("x-request-id", "request-id", "openai-request-id"):
+                        self.upstream_id = safe_identifier(response.headers.get(header), self.settings.api_key)
+                        if self.upstream_id:
+                            break
                     if response.status_code < 200 or response.status_code >= 300:
                         code = {401: "api_unauthorized", 403: "api_forbidden", 404: "api_not_found",
                                 429: "api_rate_limited"}.get(response.status_code, "api_error")
@@ -158,6 +175,7 @@ class ImageProvider:
             if not isinstance(result, dict):
                 raise ValueError()
             usage = safe_usage(result, headers, self.settings.api_key)
+            self.upstream_id = self.upstream_id or usage.get("request_id")
         except (ValueError, TypeError, RecursionError) as exc:
             raise ProviderError("invalid_response") from exc
         return result, usage

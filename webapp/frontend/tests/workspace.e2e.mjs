@@ -32,6 +32,7 @@ let previewBody
 let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-image', vision_model: '',
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
+let refunded = false
 const styleCatalogs = {
   prompt: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
   preset: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
@@ -51,6 +52,12 @@ const api = httpServer(async (req, res) => {
     return json(res, 200, { user: account, csrf_token: 'mock-csrf' }, { 'Set-Cookie': `mock_session=${account.role}; HttpOnly; Path=/` })
   }
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
+  if (path === '/api/admin/generation-errors') {
+    assert.equal(role, 'admin')
+    return json(res, 200, { types: { api_rate_limited: '请求受限' }, more: false,
+      items: url.searchParams.has('user') ? [] : [{ id: 'mock-failed-id', username: 'user001',
+        mode: 'inpaint', finished_at: 1798617700, message: '请求受限', upstream_status: 429 }] })
+  }
   if (!role) return json(res, 401, { error: { code: 'unauthenticated' } })
   if (path === '/api/auth/session') return json(res, 200, { user: role === 'admin' ? admin : user, csrf_token: 'mock-csrf' })
   if (path === '/api/auth/guide/box') {
@@ -90,6 +97,12 @@ const api = httpServer(async (req, res) => {
     return json(res, req.method === 'POST' ? 201 : 200, { style })
   }
   if (path === '/api/admin/users') return json(res, 200, { users: [admin, user] })
+  if (path === `/api/admin/users/${user.id}/api-key`) {
+    assert.equal(role, 'admin')
+    user.has_api_key = JSON.parse(body).api_key !== null
+    user.provider_key_source = user.has_api_key ? 'individual' : 'shared'
+    return json(res, 200, { ok: true })
+  }
   if (path === `/api/admin/users/${user.id}/password`) {
     assert.equal(body.length, 0)
     user.can_copy_password = true
@@ -111,17 +124,26 @@ const api = httpServer(async (req, res) => {
       id: i, created_at: Date.parse('2024-02-29T00:15:00+08:00') / 1000 - i * 60, cents,
       day_cents: 5300, month_cents: 5300, balance_cents: 7300 - i * 3000, actor: 'admin' })) : [], more: false })
   if (path === '/api/admin/spending') return json(res, 200, { users: [
-    { ...user, cents: 80, admin_note: '测试用户' }, { id: 'other', username: 'user002', cents: 0 }] })
+    { ...user, cents: refunded ? 0 : 80, admin_note: '测试用户' }, { id: 'other', username: 'user002', cents: 0 }] })
+  if (path === `/api/admin/spending/${user.id}/refund/1`) {
+    assert.equal(role, 'admin')
+    assert.equal(req.method, 'POST')
+    assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
+    assert.equal(refunded, false)
+    refunded = true
+    return json(res, 200, { refunded, amount_cny: '0.80' })
+  }
   if (path === `/api/admin/spending/${user.id}`) {
     const month = url.searchParams.get('month')
     const first = Date.parse((month || '2026-12') + '-01T00:00:00Z')
     const days = month ? new Date(Date.UTC(new Date(first).getUTCFullYear(), new Date(first).getUTCMonth()+1, 0)).getUTCDate() : 7
     return json(res, 200, { days: Array.from({ length: days }, (_, i) => ({
-      date: new Date(first + i * 86400000).toISOString().slice(0, 10), cents: i === days - 1 ? 80 : 0 })) })
+      date: new Date(first + i * 86400000).toISOString().slice(0, 10), cents: i === days - 1 && !refunded ? 80 : 0 })) })
   }
   if (path === `/api/admin/spending/${user.id}/details`) return json(res, 200, {
     entries: url.searchParams.get('day') === '2024-02-29' ? [
-      { id: 1, created_at: 1798617600, mode: 'image_to_image', duration_seconds: 15, cents: 80, balance_cents: 1920 }] : [], more: false })
+      { id: 1, job_id: 'mock-task', refundable: !refunded, refunded_at: refunded ? 1798617700 : null,
+        created_at: 1798617600, mode: 'image_to_image', duration_seconds: 15, cents: 80, balance_cents: 1920 }] : [], more: false })
   if (path === '/api/help-link') return json(res, 200, {url:manualUrl})
   if (path === '/api/admin/help-link' && role === 'admin' && req.method === 'PATCH') {
     manualUrl = JSON.parse(body).url
@@ -153,7 +175,7 @@ const api = httpServer(async (req, res) => {
     return json(res, 200, { template: cameraTemplate })
   }
   if (path === '/api/admin/credits/price') return json(res, 200, { price_cny: '0.40' })
-  if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.56', low_quota_cny: threshold })
+  if (path === '/api/quota') return json(res, 200, { status: 'ok', cny: '2.96', available_cny: '2.56', low_quota_cny: threshold })
   if (path === '/api/preferences') {
     if (req.method === 'PATCH') threshold = Number(JSON.parse(body).low_quota_cny).toFixed(2)
     return json(res, 200, { low_quota_cny: threshold })
@@ -252,7 +274,7 @@ let vite, browser
 try {
   vite = await viteServer({
     configFile: false, root: fileURLToPath(new URL('../', import.meta.url)), plugins: [react()],
-    server: { host: '127.0.0.1', port: 0, strictPort: true, proxy: { '/api': `http://127.0.0.1:${apiPort}` } },
+    server: { host: '127.0.0.1', port: Number(process.env.NB_TEST_PORT || 5173), strictPort: true, proxy: { '/api': `http://127.0.0.1:${apiPort}` } },
   })
   await vite.listen()
   const port = vite.httpServer.address().port
@@ -284,6 +306,14 @@ try {
   await adminPage.getByLabel('新用户初始额度（元）').fill('12.50')
   await adminPage.getByRole('button', { name: '保存初始额度' }).click()
   await adminPage.getByText(/当前初始额度 ¥12.50/).waitFor()
+  await adminPage.getByRole('button', { name: '系统日志' }).click()
+  await adminPage.getByText(/HTTP 429/).click()
+  await adminPage.getByText('mock-failed-id').waitFor()
+  await adminPage.getByLabel('用户名或用户 ID').fill('user002')
+  await adminPage.getByRole('button', { name: '查询', exact: true }).click()
+  await adminPage.getByText('没有符合条件的生图异常。').waitFor()
+  await adminPage.getByRole('button', { name: '重置', exact: true }).click()
+  await adminPage.getByText(/HTTP 429/).waitFor()
   await adminPage.getByRole('button', { name: '用户充值统计' }).click()
   await adminPage.getByLabel('查询月份').fill('2024-02')
   await adminPage.getByText('充值合计 ¥53.00').waitFor()
@@ -302,6 +332,13 @@ try {
   await adminPage.getByLabel('查询月份').fill('2024-02')
   await adminPage.getByRole('button', { name: '2024-02-29 ¥0.80' }).click()
   await adminPage.getByText('¥19.20', { exact: true }).waitFor()
+  adminPage.once('dialog', dialog => dialog.dismiss())
+  await adminPage.getByRole('button', { name: '全额退款' }).click()
+  assert.equal(refunded, false)
+  adminPage.once('dialog', dialog => dialog.accept())
+  await adminPage.getByRole('button', { name: '全额退款' }).click()
+  await adminPage.getByText('已退 ¥0.80').waitFor()
+  await adminPage.getByRole('button', { name: '2024-02-29 ¥0.00' }).waitFor()
   assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   assert.equal(await adminPage.locator('.spend-day').count(), 29)
   await adminPage.locator('.spend-day').first().click()
@@ -336,10 +373,18 @@ try {
   assert.equal(await cameraPromptField.inputValue(), '测试：机位向{direction}旋转{angle}度。')
   await adminPage.getByRole('button', { name: '用户管理' }).click()
   await adminPage.getByText('user001', { exact: true }).waitFor()
+  await adminPage.getByRole('button', { name: '平台共享' }).click()
+  await adminPage.getByLabel('独立 API Key').fill(randomUUID())
+  await adminPage.getByRole('button', { name: '保存独立密钥' }).click()
+  await adminPage.getByRole('button', { name: '独立密钥', exact: true }).click()
+  assert.equal(await adminPage.getByLabel('独立 API Key').inputValue(), '')
+  adminPage.once('dialog', dialog => dialog.accept())
+  await adminPage.getByRole('button', { name: '恢复平台共享' }).click()
+  await adminPage.getByRole('button', { name: '平台共享' }).waitFor()
   const navigation = adminPage.getByRole('navigation', { name: '管理设置' })
   await navigation.getByRole('button', { name: '服务配置' }).click()
-  await adminPage.getByLabel('API Key', { exact: true }).waitFor()
-  assert.equal(await adminPage.getByLabel('API Key', { exact: true }).inputValue(), '')
+  await adminPage.getByLabel('平台共享 API Key', { exact: true }).waitFor()
+  assert.equal(await adminPage.getByLabel('平台共享 API Key', { exact: true }).inputValue(), '')
   await adminPage.getByRole('button', { name: '检查已保存连接' }).click()
   await adminPage.getByText(/已保存的服务连接成功/).waitFor()
   await navigation.getByRole('button', { name: '计费设置' }).click()
@@ -470,6 +515,7 @@ try {
   await toolHint.waitFor({ timeout: 500 })
   await page.getByRole('button', { name: '关闭额度提醒' }).click()
   await page.getByRole('button', { name: '剩余额度：¥2.56' }).waitFor()
+  assert.match(await page.locator('.quota-pill').getAttribute('title'), /冻结 ¥0.40/)
   assert.equal(await page.getByRole('button', { name: '设置', exact: true }).count(), 0)
   await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/quota?refresh=true')),
     page.getByRole('button', { name: '剩余额度：¥2.56' }).click()])

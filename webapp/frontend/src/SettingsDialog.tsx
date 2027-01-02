@@ -10,7 +10,7 @@ const failure = (e: unknown) => e instanceof Error ? e.message : '操作失败'
 export function quotaLabel(q: Quota | null) {
   if (!q) return '查询中'
   if (q.status === 'unlimited') return '不限'
-  if (q.status === 'ok' && q.cny !== null) return `¥${Number(q.cny).toFixed(2)}`
+  if (q.status === 'ok' && q.cny !== null) return `¥${Number(q.available_cny ?? q.cny).toFixed(2)}`
   return q.status === 'unconfigured' ? '未配置' : '未知'
 }
 
@@ -113,10 +113,11 @@ export function AdminServiceSettings({ session, section }: { session: Session; s
       {section === 'billing' && <QuotaReminderForm session={session} />}
       {section === 'provider' && provider && <form onSubmit={e => { e.preventDefault(); void saveProvider() }}>
         <label>Base URL<input type="url" value={base} maxLength={512} onChange={e => setBase(e.target.value)} placeholder="https://example.com/v1" /></label>
-        <label>API Key<input type="password" autoComplete="new-password" value={key} maxLength={1024}
+        <label>平台共享 API Key<input type="password" autoComplete="new-password" value={key} maxLength={1024}
           onChange={e => { setKey(e.target.value); if (e.target.value) setClear(false) }}
           placeholder={provider.has_key ? '已配置，留空保留' : '输入密钥'} /></label>
-        <label className="admin-checkbox"><input type="checkbox" checked={clear} onChange={e => { setClear(e.target.checked); if (e.target.checked) setKey('') }} />清除密钥</label>
+        <small>未设置独立密钥的用户使用平台共享密钥。独立密钥失效时不会自动切换。</small>
+        <label className="admin-checkbox"><input type="checkbox" checked={clear} onChange={e => { setClear(e.target.checked); if (e.target.checked) setKey('') }} />清除共享密钥</label>
         <small>{provider.can_store_key ? '新密钥加密保存在服务端。' : '保存新密钥需先配置服务端加密密钥。'} 更换服务主机需重新输入密钥或清除密钥。</small>
         <label>生图/修图模型<input value={model} required maxLength={128} onChange={e => setModel(e.target.value)} /></label>
         <label>视觉分析模型<input value={vision} maxLength={128} onChange={e => setVision(e.target.value)} placeholder="可选" /></label>

@@ -3,6 +3,7 @@
 import io
 import json
 import multiprocessing
+import sqlite3
 import threading
 import time
 
@@ -160,16 +161,20 @@ def run_claimed(job: dict, jobs: JobStore, assets: AssetStore, provider) -> None
             raise ProviderError("invalid_response", usage)
         try:
             assets.save_results(job["owner_id"], job["id"], job["run_token"], images, usage)
-        except ServiceError:
-            jobs.fail(job, "invalid_result", usage)
+        except ServiceError as exc:
+            code = {"missing_credit": "settlement_failed", "insufficient_credit": "settlement_failed",
+                    "job_expired": "job_timeout"}.get(exc.code, "invalid_result")
+            jobs.fail(job, code, usage, timed_out=code == "job_timeout", provider=provider)
+        except sqlite3.Error:
+            jobs.fail(job, "database_failed", usage, provider=provider)
         except Exception:
-            jobs.fail(job, "save_failed", usage)
+            jobs.fail(job, "save_failed", usage, provider=provider)
     except ProviderError as exc:
-        jobs.fail(job, exc.code, exc.usage, timed_out=exc.code == "api_timeout")
+        jobs.fail(job, exc.code, exc.usage, timed_out=exc.code == "api_timeout", provider=provider)
     except ServiceError:
         jobs.fail(job, "invalid_input")
     except Exception:
-        jobs.fail(job, "worker_failed", usage)
+        jobs.fail(job, "worker_failed", usage, provider=provider if started is not None else None)
     finally:
         if started is not None:
             # Logging must not change the generation result.
@@ -234,6 +239,9 @@ class Supervisor:
                             break
                         job["local_deadline"] = time.time() + self.config.timeout_seconds
                         current = self.config_source(job)
+                        if not current.configured:
+                            self.jobs.fail(job, "provider_unconfigured")
+                            continue
                         process = self.context.Process(
                             target=_child_run, args=(self.web, current, job, self.jobs.assets.r2_target), daemon=True)
                         try:

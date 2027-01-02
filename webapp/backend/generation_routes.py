@@ -150,12 +150,15 @@ def preview_layout(body: GenerationBody, request: Request, actor: SessionUser = 
 
 @router.post("/jobs", status_code=202)
 def submit(body: GenerationBody, request: Request, actor: SessionUser = Depends(mutation_session)):
-    config = request.app.state.server_config.for_user(actor.user_id)
+    source, config = request.app.state.server_config.resolve(actor.user_id)
     if not config.configured:
+        if source == "individual":
+            raise ServiceError(503, "individual_key_invalid", "独立密钥配置异常，请联系管理员")
         raise ServiceError(503, "provider_unconfigured", "服务端尚未配置生成接口")
     if body.mode == "analyze" and not config.vision_model:
         raise ServiceError(503, "vision_unconfigured", "服务端尚未配置视觉分析模型")
-    return {"job": request.app.state.jobs.submit(actor.user_id, request.headers.get("idempotency-key", ""), body)}
+    return {"job": request.app.state.jobs.submit(actor.user_id, request.headers.get("idempotency-key", ""), body,
+                                                 key_source=source, base_url=config.base_url)}
 
 
 @router.get("/jobs/{job_id}")

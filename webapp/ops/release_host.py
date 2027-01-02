@@ -11,6 +11,16 @@ import subprocess
 import tarfile
 import time
 import urllib.request
+import runpy
+import tempfile
+from contextlib import closing
+
+
+SCHEMA_MODULE = "webapp/backend/database.py"
+REVIEWED_UPGRADE = (
+    "fb6471169a9226fed240c19e9601a7f084949634dc15c3f5b0570ea5fba8bec8",
+    "df3c1bdbc654ccb5ed32629ac5ef1452f06287c33e6620ede9d3ce5189ea0af6",
+)
 
 
 def require(ok, reason):
@@ -24,6 +34,32 @@ def command(*args):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def rehearse_upgrade(app, stage, data):
+    pair = digest(app / SCHEMA_MODULE), digest(stage / SCHEMA_MODULE)
+    if pair[0] == pair[1]:
+        return
+    require(pair == REVIEWED_UPGRADE, "Unreviewed schema change")
+    schema = runpy.run_path(str(stage / SCHEMA_MODULE))
+    require(len(schema["MIGRATIONS"]) == 27, "Unexpected schema target")
+    with tempfile.TemporaryDirectory(dir=stage) as tmp:
+        copy = Path(tmp) / "accounts.sqlite3"
+        with closing(sqlite3.connect((data / copy.name).as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(copy)) as dst:
+                src.backup(dst)
+        def inventory(version):
+            with closing(sqlite3.connect(copy)) as db:
+                require(db.execute("PRAGMA user_version").fetchone()[0] == version, "Unexpected schema version")
+                require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                        and not db.execute("PRAGMA foreign_key_check").fetchone(), "Invalid rehearsal database")
+                return [db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] for table in
+                        ("users", "assets", "generation_jobs", "credit_ledger", "credit_wallets",
+                         "job_credit", "user_provider_keys", "server_provider_config")]
+        before = inventory(25)
+        schema["Database"](copy).migrate()
+        require(before == inventory(27), "Rehearsal inventory mismatch")
+        print("verified migration on isolated copy 25 -> 27", before, flush=True)
 
 
 def counts(data):
@@ -111,8 +147,9 @@ def release(site, phase, rev, run, hashes, archive, host):
                 with path.open("xb") as output:
                     shutil.copyfileobj(tar.extractfile(item), output)
         verify(stage)
-        for name in ("webapp/backend/requirements.txt", "webapp/backend/database.py"):
-            require(digest(app / name) == hashes[name], "Review migration/dependencies separately: " + name)
+        deps = "webapp/backend/requirements.txt"
+        require(digest(app / deps) == hashes[deps], "Review dependencies separately")
+        rehearse_upgrade(app, stage, data)
         if not rain:
             command("git", "fetch", "origin", "main")
             require(command("git", "rev-parse", "FETCH_HEAD") == rev, "Remote main changed")

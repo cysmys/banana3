@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from app.core.usage_log import provider_origin
 from webapp.backend.errors import ServiceError
 from webapp.backend.generation_settings import GenerationSettings, normalize_provider_url
 
@@ -53,26 +54,40 @@ class ServerConfig:
         return {"base_url": config.base_url, "model": config.model, "vision_model": config.vision_model,
                 "has_key": bool(config.api_key), "key_source": source, "can_store_key": can_store_key}
 
-    def for_user(self, user_id: str) -> GenerationSettings:
+    def resolve(self, user_id: str) -> tuple[str, GenerationSettings]:
+        """Select by presence of an override, never by whether it decrypts."""
         config = self.current()
         with self.db.connection() as conn:
             user = conn.execute("SELECT role, enabled FROM users WHERE id=?", (user_id,)).fetchone()
             row = conn.execute("SELECT * FROM user_provider_keys WHERE user_id=?", (user_id,)).fetchone()
-        if not user or not user["enabled"]:
-            return replace(config, api_key="")
-        if user["role"] == "admin":
-            return config
+        if not user:
+            return "disabled", replace(config, api_key="")
+        source = "admin" if user["role"] == "admin" else ("individual" if row else "shared")
+        if not user["enabled"]:
+            return source, replace(config, api_key="")
+        if source != "individual":
+            return source, config
         key = ""
         origin = urlsplit(config.base_url).netloc.lower()
-        if row and row["base_origin"] == origin:
+        if origin and row["base_origin"] == origin:
             try:
                 key = self.cipher().decrypt(row["encrypted_key"].encode()).decode()
-            except (ServiceError, InvalidToken, ValueError, UnicodeError):
+            except (ServiceError, InvalidToken, ValueError, UnicodeError, AttributeError):
                 pass
-        return replace(config, api_key=key)
+        return source, replace(config, api_key=key)
 
-    def user_key_status(self, user_id: str) -> bool:
-        return bool(self.for_user(user_id).api_key)
+    def for_user(self, user_id: str) -> GenerationSettings:
+        return self.resolve(user_id)[1]
+
+    def for_job(self, job: dict) -> GenerationSettings:
+        source, config = self.resolve(job["owner_id"])
+        # Before shared keys, queued regular-user jobs always used an individual key.
+        expected = job.get("key_source")
+        if expected is None:
+            expected = "admin" if source == "admin" else "individual"
+        if source != expected or job["provider_origin"] != provider_origin(config.base_url):
+            return replace(config, api_key="")
+        return config
 
     def set_user_key(self, user_id: str, key: str | None):
         if key is not None and (not key or len(key) > 1024 or any(ord(c) < 33 or ord(c) > 126 for c in key)):

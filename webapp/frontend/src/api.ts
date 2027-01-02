@@ -7,6 +7,8 @@ export interface User {
   enabled: boolean
   created_at: number
   has_api_key?: boolean
+  provider_key_source?: 'shared' | 'individual' | 'admin'
+  provider_configured?: boolean
   can_copy_password?: boolean
   guide_status?: 'new' | 'skipped' | 'completed'
   annotation_lesson?: number

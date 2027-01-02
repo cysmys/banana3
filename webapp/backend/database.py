@@ -202,6 +202,30 @@ MIGRATIONS = (
             id INTEGER PRIMARY KEY CHECK(id=1), manual_url TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE credit_refunds (
+            charge_id INTEGER PRIMARY KEY REFERENCES credit_ledger(id),
+            actor_id TEXT NOT NULL REFERENCES users(id),
+            amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+            balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0),
+            created_at INTEGER NOT NULL
+        )""",
+        """CREATE TRIGGER validate_credit_refund BEFORE INSERT ON credit_refunds
+            WHEN NOT EXISTS (
+                SELECT 1 FROM credit_ledger l JOIN generation_jobs j
+                ON j.id=l.job_id AND j.owner_id=l.user_id
+                WHERE l.id=NEW.charge_id AND l.kind='generation' AND j.status='succeeded'
+                AND -l.amount_cents=NEW.amount_cents)
+            BEGIN SELECT RAISE(ABORT, 'invalid refund'); END""",
+    ),
+    (
+        "ALTER TABLE generation_jobs ADD COLUMN request_model TEXT",
+        "ALTER TABLE generation_jobs ADD COLUMN upstream_status INTEGER",
+        "ALTER TABLE generation_jobs ADD COLUMN upstream_id TEXT",
+        "ALTER TABLE generation_jobs ADD COLUMN upstream_ms INTEGER",
+        """CREATE INDEX generation_errors_time ON generation_jobs(finished_at DESC,id DESC)
+           WHERE status IN ('failed','timed_out')""",
+    ),
 )
 
 

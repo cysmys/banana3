@@ -8,6 +8,7 @@ export interface HistoryItem extends Asset {
   metadata: { prompt?: string; mode?: string; aspect_ratio?: string; resolution?: string; annotations?: Annotation[]; reference_asset_id?: string }
 }
 interface UsageRow {
+  refund_cny?: string | null
   charged_cny: string | null
   id: string; completed_at: number; mode: string; succeeded: boolean; duration_seconds: number | null
   actual_cost: string | null; currency: string | null; actual_cost_cny: string | null
@@ -43,6 +44,7 @@ export function periodRange(day: string, period: 'day' | 'week' | 'month') {
 function costText(row: UsageRow) {
   const values: string[] = []
   if (row.charged_cny != null) values.push(`本站扣费 ¥${row.charged_cny}`)
+  if (row.refund_cny) values.push(`已退回 ¥${row.refund_cny}`)
   if (row.actual_cost !== null && row.currency) values.push(`实际 ${row.actual_cost} ${row.currency}`)
   if (row.actual_cost_cny !== null && (row.actual_cost === null || row.currency?.toUpperCase() !== 'CNY')) values.push(`实际人民币 ${row.actual_cost_cny} 元`)
   if (!values.length) values.push('实际费用未知')

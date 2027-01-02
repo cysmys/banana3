@@ -1,0 +1,12 @@
+.failure-log { min-width: 0; overflow-wrap: anywhere; }
+.failure-log form, .failure-log dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: end; gap: 14px; margin: 16px 0;
+}
+.failure-log label { display: grid; gap: 6px; min-width: 0; }
+.failure-log input, .failure-log select { min-width: 0; width: 100%; }
+.failure-log details { border-top: 1px solid #303947; padding: 14px 0; }
+.failure-log summary { cursor: pointer; line-height: 1.7; }
+.failure-log strong { color: #ffbe83; }
+.failure-log dt, .failure-log time { color: #acbacc; font-size: .9em; }
+.failure-log dd { margin: 4px 0 0; }

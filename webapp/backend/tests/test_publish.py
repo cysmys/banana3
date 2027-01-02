@@ -1,8 +1,30 @@
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 from webapp.ops import publish, release_host
+
+
+def test_rehearse_25_to_27_only_on_copy(tmp_path, monkeypatch):
+    from webapp.backend import database
+    app, stage, data = (tmp_path / part for part in ("app", "stage", "data"))
+    for base in (app, stage):
+        (base / release_host.SCHEMA_MODULE).parent.mkdir(parents=True)
+    old = app / release_host.SCHEMA_MODULE
+    new = stage / release_host.SCHEMA_MODULE
+    old.write_text("unreviewed")
+    new.write_bytes(Path(database.__file__).read_bytes())
+    with pytest.raises(RuntimeError, match="Unreviewed"):
+        release_host.rehearse_upgrade(app, stage, data)
+    monkeypatch.setattr(release_host, "REVIEWED_UPGRADE", (release_host.digest(old), release_host.digest(new)))
+    monkeypatch.setattr(database, "MIGRATIONS", database.MIGRATIONS[:25])
+    db = database.Database(data / "accounts.sqlite3")
+    db.migrate()
+    release_host.rehearse_upgrade(app, stage, data)
+    with db.connection() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 25
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='credit_refunds'").fetchone()
 
 
 def test_origin_checked_health():

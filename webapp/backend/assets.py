@@ -198,6 +198,8 @@ class AssetStore:
         import json
 
         records, created = [], []
+        if not images:
+            raise MediaError(400, "invalid_result", "未收到生成图片")
         try:
             for raw in images:
                 data, width, height = normalize_result(raw, self.settings)
@@ -219,9 +221,7 @@ class AssetStore:
                     (job_id, owner_id, run_token, int(time.time()))).fetchone()
                 if not job:
                     raise MediaError(409, "job_expired", "任务已结束")
-                # Jobs already in flight before the credit migration have no reservation.
-                if conn.execute("SELECT 1 FROM job_credit WHERE job_id=?", (job_id,)).fetchone():
-                    credits.settle(conn, owner_id, job_id)
+                credits.settle(conn, owner_id, job_id)
                 for record in records:
                     self.register(conn, record)
                     conn.execute("UPDATE assets SET unread=1 WHERE id=?", (record["id"],))

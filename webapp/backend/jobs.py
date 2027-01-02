@@ -16,6 +16,7 @@ from webapp.backend.room import room_camera
 from webapp.backend.errors import ServiceError
 from webapp.backend.generation_settings import GenerationSettings
 from webapp.backend import credits
+from webapp.backend.generation_errors import safe_identifier
 from app.core.usage_log import provider_origin
 
 
@@ -159,7 +160,8 @@ class JobStore:
             ON CONFLICT(asset_id) DO UPDATE SET annotations_json=excluded.annotations_json""",
             (asset_id, owner, payload))
 
-    def submit(self, owner: str, key: str, body: GenerationBody) -> dict:
+    def submit(self, owner: str, key: str, body: GenerationBody, *,
+               key_source: str | None = None, base_url: str | None = None) -> dict:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{16,128}", key or ""):
             raise ServiceError(400, "idempotency_required", "请提供 16 至 128 位 Idempotency-Key")
         source = self.assets.get(owner, str(body.source_asset_id)) if body.source_asset_id else None
@@ -179,8 +181,8 @@ class JobStore:
             excluded["camera_view"] = True
         elif not body.camera_view.subject:
             excluded["camera_view"] = {"subject"}
-        encoded = json.dumps(body.model_dump(mode="json", exclude=excluded),
-                             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        request = body.model_dump(mode="json", exclude=excluded)
+        encoded = json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
         with self.db.transaction() as conn:
             existing = conn.execute("SELECT id, fingerprint FROM generation_jobs WHERE owner_id=? AND idempotency_key=?",
@@ -196,10 +198,13 @@ class JobStore:
                 if user_count >= self.settings.max_user_queue or total >= self.settings.max_global_queue:
                     raise ServiceError(429, "queue_full", "任务队列已满，请稍后提交")
                 job_id = str(uuid4())
+                # Server-only routing metadata is not part of the client's idempotency fingerprint.
+                if key_source is not None:
+                    request["_key_source"] = key_source
                 conn.execute("""INSERT INTO generation_jobs
                     (id, owner_id, idempotency_key, fingerprint, request_json, status, created_at, provider_origin)
-                    VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)""", (job_id, owner, key, fingerprint, encoded,
-                    int(time.time()), provider_origin(self.settings.base_url)))
+                    VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)""", (job_id, owner, key, fingerprint,
+                    json.dumps(request, ensure_ascii=False), int(time.time()), provider_origin(base_url or self.settings.base_url)))
                 if body.mode != "analyze":
                     credits.reserve(conn, owner, job_id)
                 if body.source_asset_id and body.mode == "image_to_image" and body.persist_annotations and not body.camera_view:
@@ -253,14 +258,24 @@ class JobStore:
             token = secrets.token_hex(32)
             conn.execute("""UPDATE generation_jobs SET status='running', started_at=?, deadline=?, run_token=?
                 WHERE id=? AND status='queued'""", (now, now + self.settings.timeout_seconds, token, row["id"]))
-            return {"id": row["id"], "owner_id": row["owner_id"], "request_json": row["request_json"], "run_token": token}
+            request = json.loads(row["request_json"])
+            source = request.pop("_key_source", None)
+            return {"id": row["id"], "owner_id": row["owner_id"], "request_json": json.dumps(request),
+                    "key_source": source, "provider_origin": row["provider_origin"], "run_token": token}
 
     def dispatch_once(self, job: dict) -> bool:
         with self.db.transaction() as conn:
-            changed = conn.execute("""UPDATE generation_jobs SET dispatched_at=?, provider_origin=? WHERE id=? AND run_token=?
+            changed = conn.execute("""UPDATE generation_jobs SET dispatched_at=?, provider_origin=?,
+                request_model=CASE WHEN json_extract(request_json,'$.mode')!='analyze' THEN ? END
+                WHERE id=? AND run_token=?
                 AND status='running' AND dispatched_at IS NULL AND deadline>?
+                AND (json_extract(request_json,'$.mode')='analyze' OR
+                    EXISTS (SELECT 1 FROM job_credit c WHERE c.job_id=generation_jobs.id))
+                AND NOT EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id=generation_jobs.id)
                 AND EXISTS (SELECT 1 FROM users WHERE users.id=generation_jobs.owner_id AND enabled=1)""",
-                (int(time.time()), provider_origin(self.settings.base_url), job["id"], job["run_token"], int(time.time())))
+                (int(time.time()), provider_origin(self.settings.base_url),
+                 safe_identifier(self.settings.model, self.settings.api_key, model=True),
+                 job["id"], job["run_token"], int(time.time())))
             return changed.rowcount == 1
 
     def reject_undispatched(self, job: dict) -> None:
@@ -276,9 +291,12 @@ class JobStore:
                 (int(time.time()), json.dumps(regions, ensure_ascii=False), json.dumps(usage),
                  job["id"], job["run_token"], int(time.time())))
 
-    def fail(self, job: dict, code: str, usage: dict | None = None, timed_out: bool = False) -> None:
+    def fail(self, job: dict, code: str, usage: dict | None = None, timed_out: bool = False, *, provider=None) -> None:
         with self.db.transaction() as conn:
-            conn.execute("""UPDATE generation_jobs SET status=?, error_code=?, finished_at=?, usage_json=?
+            conn.execute("""UPDATE generation_jobs SET status=?, error_code=?, finished_at=?, usage_json=?,
+                upstream_status=?, upstream_id=?, upstream_ms=?
                 WHERE id=? AND run_token=? AND status='running'""",
                 ("timed_out" if timed_out else "failed", code, int(time.time()),
-                 json.dumps(usage) if usage else None, job["id"], job["run_token"]))
+                 json.dumps(usage) if usage else None, getattr(provider, "upstream_status", None),
+                 safe_identifier(getattr(provider, "upstream_id", None), self.settings.api_key),
+                 getattr(provider, "upstream_ms", None), job["id"], job["run_token"]))

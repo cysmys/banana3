@@ -15,6 +15,7 @@ from webapp.backend.analysis_settings import analysis_prompt, save_analysis_prom
 from webapp.backend.layout import layout_prompt
 from webapp.backend.errors import ServiceError
 from webapp.backend import credits
+from webapp.backend.generation_errors import error_report
 
 router = APIRouter(prefix="/api")
 DEFAULT_MANUAL_URL = "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
@@ -23,6 +24,14 @@ DEFAULT_MANUAL_URL = "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
 class HelpLinkBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: HttpUrl
+
+
+@router.get("/admin/generation-errors")
+def generation_errors(request: Request, start: date | None = None, end: date | None = None,
+                      user: str = Query("", max_length=80), job_id: str = Query("", max_length=64),
+                      error: str = Query("", max_length=64), offset: int = Query(0, ge=0, le=10_000_000),
+                      actor: SessionUser = Depends(admin_session)):
+    return error_report(request.app.state.jobs.db, start, end, user, job_id, error, offset)
 
 
 @router.get("/help-link")
@@ -192,6 +201,13 @@ def spending_period(request: Request, user_id: str, month: str | None = None, da
 def spending_details(request: Request, user_id: str, day: date, offset: int = Query(0, ge=0),
                      actor: SessionUser = Depends(admin_session)):
     return credits.spending_details(request.app.state.assets.db, user_id, day, offset)
+
+
+@router.post("/admin/spending/{user_id}/refund/{charge_id}")
+def refund(user_id: str, charge_id: int, request: Request, actor: SessionUser = Depends(admin_mutation)):
+    if not 0 < charge_id < 2**63:
+        raise ServiceError(422, "invalid_charge", "扣费流水编号无效")
+    return credits.refund(request.app.state.assets.db, actor.user_id, user_id, charge_id)
 
 
 @router.get("/admin/credits/price")

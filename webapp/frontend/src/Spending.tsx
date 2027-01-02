@@ -6,13 +6,15 @@ import './spending.css'
 type Account = { id: string; username: string; admin_note: string; cents: number }
 type Day = { date: string; cents: number }
 type Entry = { id: number; created_at: number; mode: keyof typeof modeLabels | null
+  job_id?: string; refundable?: boolean; refunded_at?: number; refunded_by?: string; refund_balance_cents?: number
   duration_seconds: number | null; cents: number; balance_cents: number }
+type BillingActions = { csrf: string; revision: number; reload: () => void }
 const yuan = (cents: number) => '¥' + (cents / 100).toFixed(2)
 const total = (items: { cents: number }[]) => yuan(items.reduce((sum, item) => sum + item.cents, 0))
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hourCycle: 'h23',
   hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-function useReport<T>(path: string, revision = 0) {
+export function useReport<T>(path: string, revision = 0) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: string }>()
   useEffect(() => {
     const controller = new AbortController()
@@ -25,20 +27,44 @@ function useReport<T>(path: string, revision = 0) {
   return result?.path === path ? result : undefined
 }
 
-function Details({ user, day }: { user: Account; day: Day }) {
+function Details({ user, day, csrf, revision, reload }: { user: Account; day: Day } & BillingActions) {
   const [offset, setOffset] = useState(0)
-  const result = useReport<{ entries: Entry[]; more: boolean }>(
-    `/admin/spending/${user.id}/details?day=${day.date}&offset=${offset}`)
+  const [pending, setPending] = useState<number>()
+  const [error, setError] = useState('')
+  const result = useReport<{ entries: Entry[]; more: boolean
+    reconciliation?: { balanced: boolean; balance_cny: string; expected_cny: string } }>(
+    `/admin/spending/${user.id}/details?day=${day.date}&offset=${offset}`, revision)
+  const check = result?.data?.reconciliation
+  async function refund(row: Entry) {
+    if (pending || !window.confirm(`确认将 ${day.date} ${clock.format(row.created_at * 1000)} 的生图扣费 ${yuan(row.cents)} 全额退回 ${user.username} 的站内余额？\n任务 ${row.job_id}\n退款后无法撤销，图片仍会保留。`)) return
+    setPending(row.id)
+    setError('')
+    try {
+      await apiRequest(`/admin/spending/${user.id}/refund/${row.id}`, { method: 'POST', csrf })
+      reload()
+    } catch (e) {
+      setError((e instanceof Error ? e.message : '未能确认退款结果') + ' 请刷新核对。')
+    } finally {
+      setPending(undefined)
+    }
+  }
   return <section className="spend-details" aria-live="polite">
     <div className="spend-head"><strong>{day.date} · 使用明细</strong><b>{yuan(day.cents)}</b></div>
+    {check && <p className={check.balanced ? 'muted' : 'error'}>账户余额 ¥{check.balance_cny} · {check.balanced ? '对账一致' : `对账异常，流水合计 ¥${check.expected_cny}`}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
     {!result?.data ? <p>{result?.error || '正在加载明细…'}</p> :
       !result.data.entries.length ? <p className="muted">当天无扣费记录</p> :
       <div className="spend-scroll"><table>
-        <thead><tr><th>扣费时间</th><th>操作</th><th>用时</th><th>费用</th><th>扣后余额</th></tr></thead>
+        <thead><tr><th>扣费时间</th><th>操作</th><th>用时</th><th>原扣费</th><th>扣后余额</th><th>退款</th></tr></thead>
         <tbody>{result.data.entries.map(r => <tr key={r.id}>
           <td>{clock.format(r.created_at * 1000)}</td><td>{r.mode && modeLabels[r.mode] || '生图'}</td>
           <td>{r.duration_seconds == null ? '—' : r.duration_seconds.toFixed(1) + ' 秒'}</td>
           <td>{yuan(r.cents)}</td><td>{yuan(r.balance_cents)}</td>
+          <td>{r.refunded_at ? <span className="success">已退 {yuan(r.cents)}<br />
+            <small>{new Date(r.refunded_at * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} · {r.refunded_by}</small>
+            {r.refund_balance_cents != null && <><br />退后余额 {yuan(r.refund_balance_cents)}</>}</span>
+            : r.refundable ? <button className="secondary" disabled={pending != null} onClick={() => void refund(r)}>
+              {pending === r.id ? '退款中…' : '全额退款'}</button> : '—'}</td>
         </tr>)}</tbody>
       </table></div>}
     {(offset > 0 || result?.data?.more) && <div className="actions">
@@ -58,7 +84,7 @@ function MonthPicker({ month, change }: { month: string; change: (value: string)
     onChange={e => { if (e.target.value) change(e.target.value) }} /></label>
 }
 
-function Daily({ user, initialMonth, revision }: { user: Account; initialMonth: string; revision: number }) {
+function Daily({ user, initialMonth, revision, csrf, reload }: { user: Account; initialMonth: string } & BillingActions) {
   const [monthly, setMonthly] = useState(!!initialMonth)
   const [month, setMonth] = useState(initialMonth || currentMonth())
   const [end, setEnd] = useState('')
@@ -92,7 +118,8 @@ function Daily({ user, initialMonth, revision }: { user: Account; initialMonth: 
           </button>)}
         </div></div>
       </div>
-      {selected ? <Details key={selected.date} user={user} day={days.find(d => d.date === selected.date) || selected} /> :
+      {selected ? <Details key={selected.date} user={user} day={days.find(d => d.date === selected.date) || selected}
+        csrf={csrf} revision={revision} reload={reload} /> :
         <p className="muted">点击日期或柱形查看当天的扣费明细。</p>}
     </>}
   </>
@@ -132,7 +159,7 @@ function TopupDetails({ user, month }: { user: Account; month: string }) {
   </section>
 }
 
-export function Spending({ topups }: { topups: boolean }) {
+export function Spending({ topups, csrf }: { topups: boolean; csrf: string }) {
   const [month, setMonth] = useState(topups ? currentMonth() : '')
   const [user, select] = useState<Account>()
   const [revision, refresh] = useState(0)
@@ -146,9 +173,9 @@ export function Spending({ topups }: { topups: boolean }) {
       <button className="secondary" onClick={() => refresh(revision + 1)}>刷新</button>
     </div>
     {user && topups ? <TopupDetails key={revision} user={user} month={month} /> :
-      user ? <Daily user={user} initialMonth={month} revision={revision} /> :
+      user ? <Daily user={user} initialMonth={month} revision={revision} csrf={csrf} reload={() => refresh(v => v + 1)} /> :
       <Ranking key={revision} month={month} topups={topups} select={select} />}
-    <small>{topups ? '按北京时间统计当月充值，不含初始额度。' : '按北京时间统计实际生图扣费，不含初始额度和充值。'}</small>
+    <small>{topups ? '按北京时间统计当月充值，不含初始额度。' : '按北京时间统计生图净扣费，退款冲减原扣费日用量，不计入充值。'}</small>
   </div>
 }
 

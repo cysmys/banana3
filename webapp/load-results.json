@@ -1,0 +1,301 @@
+[
+  {
+    "calls": 10,
+    "cpu": 86,
+    "free_mb": 10856,
+    "per_user": 1,
+    "private_mb": 640,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        19,
+        [
+          0.006,
+          0.014,
+          0.014
+        ]
+      ],
+      "login": [
+        19,
+        [
+          0.088,
+          0.175,
+          0.175
+        ]
+      ]
+    },
+    "rss_mb": 874,
+    "running": 10,
+    "samples": 77,
+    "submit_s": [
+      0.066,
+      0.134,
+      0.134
+    ],
+    "tier": "10",
+    "total_s": [
+      21.198,
+      21.281,
+      21.281
+    ],
+    "upstream": 10,
+    "workers": 10,
+    "delay_s": 15,
+    "denied": 20,
+    "errors": {},
+    "refunds": 10,
+    "success": 10,
+    "verified": "10"
+  },
+  {
+    "calls": 30,
+    "cpu": 100,
+    "free_mb": 10185,
+    "per_user": 1,
+    "private_mb": 1636,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        23,
+        [
+          0.007,
+          0.009,
+          0.022
+        ]
+      ],
+      "login": [
+        23,
+        [
+          0.25,
+          1.13,
+          1.957
+        ]
+      ]
+    },
+    "rss_mb": 2290,
+    "running": 30,
+    "samples": 88,
+    "submit_s": [
+      0.386,
+      0.953,
+      1.062
+    ],
+    "tier": "30",
+    "total_s": [
+      29.224,
+      29.771,
+      29.773
+    ],
+    "upstream": 30,
+    "workers": 30,
+    "delay_s": 15,
+    "denied": 60,
+    "errors": {},
+    "refunds": 30,
+    "success": 30,
+    "verified": "30"
+  },
+  {
+    "calls": 50,
+    "cpu": 100,
+    "free_mb": 9248,
+    "per_user": 1,
+    "private_mb": 2632,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        27,
+        [
+          0.009,
+          0.019,
+          0.032
+        ]
+      ],
+      "login": [
+        27,
+        [
+          0.333,
+          1.785,
+          1.804
+        ]
+      ]
+    },
+    "rss_mb": 3705,
+    "running": 50,
+    "samples": 101,
+    "submit_s": [
+      0.861,
+      2.269,
+      2.714
+    ],
+    "tier": "50",
+    "total_s": [
+      35.425,
+      40.638,
+      40.845
+    ],
+    "upstream": 50,
+    "workers": 50,
+    "delay_s": 15,
+    "denied": 100,
+    "errors": {},
+    "refunds": 50,
+    "success": 50,
+    "verified": "50"
+  },
+  {
+    "calls": 100,
+    "cpu": 100,
+    "free_mb": 6940,
+    "per_user": 1,
+    "private_mb": 4897,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        36,
+        [
+          0.008,
+          0.014,
+          0.014
+        ]
+      ],
+      "login": [
+        36,
+        [
+          0.733,
+          3.141,
+          4.008
+        ]
+      ]
+    },
+    "rss_mb": 6940,
+    "running": 100,
+    "samples": 192,
+    "submit_s": [
+      0.93,
+      2.635,
+      3.156
+    ],
+    "tier": "100",
+    "total_s": [
+      51.45,
+      62.429,
+      63.238
+    ],
+    "upstream": 57,
+    "workers": 100,
+    "delay_s": 15,
+    "denied": 200,
+    "errors": {},
+    "refunds": 100,
+    "success": 100,
+    "verified": "100"
+  },
+  {
+    "calls": 20,
+    "cpu": 100,
+    "free_mb": 10330,
+    "per_user": 1,
+    "private_mb": 1116,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        10,
+        [
+          0.008,
+          0.016,
+          0.016
+        ]
+      ],
+      "login": [
+        10,
+        [
+          0.405,
+          2.726,
+          2.726
+        ]
+      ]
+    },
+    "rss_mb": 1520,
+    "running": 20,
+    "samples": 40,
+    "submit_s": [
+      0.208,
+      0.407,
+      0.523
+    ],
+    "tier": "mixed",
+    "total_s": [
+      13.089,
+      14.21,
+      14.31
+    ],
+    "upstream": 20,
+    "workers": 20,
+    "delay_s": 3,
+    "denied": 25,
+    "errors": {
+      "api_error": 5,
+      "api_forbidden": 1,
+      "api_rate_limited": 1,
+      "api_timeout": 1,
+      "api_unauthorized": 1,
+      "database_failed": 1,
+      "download_failed": 1,
+      "invalid_response": 2,
+      "invalid_result": 1,
+      "save_failed": 1
+    },
+    "refunds": 5,
+    "success": 5,
+    "verified": "mixed"
+  },
+  {
+    "calls": 100,
+    "cpu": 100,
+    "free_mb": 6948,
+    "per_user": 1,
+    "private_mb": 5121,
+    "probe_errors": [],
+    "probes": {
+      "history": [
+        80,
+        [
+          0.008,
+          0.012,
+          0.111
+        ]
+      ],
+      "login": [
+        80,
+        [
+          0.387,
+          1.707,
+          3.885
+        ]
+      ]
+    },
+    "rss_mb": 7248,
+    "running": 100,
+    "samples": 378,
+    "submit_s": [
+      2.159,
+      3.556,
+      4.111
+    ],
+    "tier": "100",
+    "total_s": [
+      100.714,
+      112.908,
+      113.203
+    ],
+    "upstream": 100,
+    "workers": 100,
+    "delay_s": 60,
+    "denied": 200,
+    "errors": {},
+    "refunds": 100,
+    "success": 100,
+    "verified": "100"
+  }
+]

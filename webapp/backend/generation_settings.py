@@ -34,15 +34,15 @@ class GenerationSettings:
     model: str = "gemini-nano-banana-3"
     vision_model: str = ""
     enforce_public_dns: bool = False
-    global_concurrency: int = 1
+    global_concurrency: int = 100
     user_concurrency: int = 1
-    timeout_seconds: int = 240
+    timeout_seconds: int = 180
     max_upload_bytes: int = 20 * 1024 * 1024
     max_pixels: int = 24_000_000
     max_image_edge: int = 16_384
     max_response_bytes: int = 40 * 1024 * 1024
-    max_user_queue: int = 20
-    max_global_queue: int = 200
+    max_user_queue: int = 5
+    max_global_queue: int = 500
 
     @property
     def configured(self) -> bool:

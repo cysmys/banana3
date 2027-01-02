@@ -22,7 +22,8 @@ const errors: Record<string, string> = {
   provider_dns_failed: '服务商域名解析失败，请检查本机 DNS',
   provider_address_blocked: '服务商域名解析到非公网地址，请检查 DNS 或代理的虚拟地址设置',
   api_connection_error: '无法连接生成服务，请检查网络和 HTTPS 证书',
-  api_unauthorized: 'API Key 鉴权失败，请检查密钥',
+  api_unauthorized: '生成服务鉴权失败，请联系管理员',
+  provider_unconfigured: '生成服务配置不可用或已变更，请联系管理员',
   api_forbidden: '服务商拒绝访问，请检查账号权限',
   api_not_found: '接口不存在，请检查 Base URL 和模型',
   api_rate_limited: '服务商请求频率受限，请稍后再试',
@@ -217,30 +218,31 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       window.removeEventListener('scroll', hide, true)
     }
   }, [])
+  const quotaVersion = useRef(0)
   const refreshQuota = useCallback(async (force = false) => {
+    const version = ++quotaVersion.current
     try {
       const q = await apiRequest<Quota>(force ? '/quota?refresh=true' : '/quota', { authenticated: true })
-      if (!mounted.current) return
+      if (!mounted.current || version !== quotaVersion.current) return
       setQuota(q)
       const threshold = Number(q.low_quota_cny)
-      const low = q.status === 'ok' && q.cny !== null && threshold > 0 && Number(q.cny) < threshold
+      const low = q.status === 'ok' && q.cny !== null && threshold > 0 && Number(q.available_cny ?? q.cny) < threshold
       if (!low) setQuotaNotice(false)
       if (!warned.current && low) {
         warned.current = true; setQuotaNotice(true)
       }
     } catch {
-      if (mounted.current) setQuota({ status: 'unavailable', cny: null })
+      if (mounted.current && version === quotaVersion.current) setQuota({ status: 'unavailable', cny: null })
     }
   }, [])
-  useEffect(() => { void refreshQuota() }, [refreshQuota])
+  const creditState = jobs.filter(job => job.mode !== 'analyze').map(job => job.id + job.status).sort().join(',')
+  useEffect(() => { void refreshQuota() }, [creditState, refreshQuota])
   useEffect(() => {
     const timer = window.setInterval(() => void refreshQuota(), 15000)
     const focus = () => void refreshQuota()
     window.addEventListener('focus', focus)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', focus) }
   }, [refreshQuota])
-  const completedCredits = jobs.filter(job => job.status === 'succeeded' && job.mode !== 'analyze').map(job => job.id).sort().join(',')
-  useEffect(() => { if (completedCredits) void refreshQuota() }, [completedCredits, refreshQuota])
   useEffect(() => {
     if (!quotaNotice || guide !== null) return
     const timer = window.setTimeout(() => setQuotaNotice(false), 10000)
@@ -491,7 +493,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
       remember(null)
     } catch (err) {
       if (err instanceof ApiError && ((err.status >= 400 && err.status < 500) ||
-        err.code === 'provider_unconfigured' || err.code === 'vision_unconfigured')) {
+        err.code === 'provider_unconfigured' || err.code === 'individual_key_invalid' || err.code === 'vision_unconfigured')) {
         remember(null)
       }
       if (mounted.current) setError(errorText(err))
@@ -669,7 +671,8 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
         <button className="ghost" disabled={!!vertexCount || !editor.canRedo} onClick={() => editorHandle.current?.redo()}>重做</button>
         <button className="ghost" onClick={() => setRecordsTab('history')}>历史记录</button>
         <button className="ghost" onClick={() => setRecordsTab('usage')}>使用日志</button>
-        <button className="ghost quota-pill" onClick={() => void refreshQuota(true)} title="点击刷新剩余额度">
+        <button className="ghost quota-pill" onClick={() => void refreshQuota(true)}
+          title={quota?.cny && quota.available_cny ? `账户余额 ¥${quota.cny} · 冻结 ¥${(Number(quota.cny) - Number(quota.available_cny)).toFixed(2)} · 可用 ¥${quota.available_cny}（点击刷新）` : '点击刷新剩余额度'}>
           剩余额度：{quotaLabel(quota)}</button>
         <button className="ghost guide-help" onClick={() => setHelpOpen(true)}><Icon name="help" />帮助中心</button>
         <details className="account-menu"><summary>设置 · {session.user.username}</summary>

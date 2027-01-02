@@ -76,7 +76,7 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         application.state.assets = assets
         application.state.jobs = jobs
         supervisor = Supervisor(settings, current_config, jobs,
-                                config_source=lambda job: server_config.for_user(job["owner_id"])) if start_worker else None
+                                config_source=server_config.for_job) if start_worker else None
         r2_worker = R2CopyWorker(assets, r2) if r2 and start_worker else None
         if supervisor:
             supervisor.start()

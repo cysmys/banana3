@@ -38,7 +38,7 @@ class CreateUserBody(BaseModel):
 
 
 class UserKeyBody(BaseModel):
-    api_key: str | None = Field(default=None, max_length=1024, repr=False)
+    api_key: str | None = Field(max_length=1024, repr=False)
 
 
 class EnabledBody(BaseModel):
@@ -152,7 +152,10 @@ def list_users(request: Request, actor: SessionUser = Depends(admin_session), au
     from webapp.backend.credits import wallet
     users = auth.list_users(actor)
     for user in users:
-        user["has_api_key"] = request.app.state.server_config.user_key_status(user["id"])
+        source, config = request.app.state.server_config.resolve(user["id"])
+        user["provider_key_source"] = source
+        user["has_api_key"] = source == "individual" or (source == "admin" and bool(config.api_key))
+        user["provider_configured"] = config.configured
         user["credit_cny"] = wallet(request.app.state.assets.db, user["id"])["cny"]
     return {"users": users}
 

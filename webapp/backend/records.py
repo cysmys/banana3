@@ -30,8 +30,10 @@ def history(db, owner: str, offset: int, limit: int) -> dict:
 def usage_report(db, owner: str, start: int, end: int, offset: int, limit: int) -> dict:
     with db.connection() as conn:
         native = conn.execute("""SELECT j.id, j.status, j.finished_at, j.started_at, j.request_json, j.usage_json,
-            j.duration_seconds, j.provider_origin, l.amount_cents AS charged_cents FROM generation_jobs j
+            j.duration_seconds, j.provider_origin, l.amount_cents AS charged_cents, r.amount_cents AS refund_cents
+            FROM generation_jobs j
             LEFT JOIN credit_ledger l ON l.job_id=j.id AND l.user_id=j.owner_id AND l.kind='generation'
+            LEFT JOIN credit_refunds r ON r.charge_id=l.id
             WHERE j.owner_id=? AND j.status IN ('succeeded','failed','timed_out') AND j.finished_at>=? AND j.finished_at<?""",
             (owner, start, end)).fetchall()
         imported = conn.execute("""SELECT * FROM imported_usage WHERE owner_id=?
@@ -40,7 +42,9 @@ def usage_report(db, owner: str, start: int, end: int, offset: int, limit: int) 
     for row in native:
         request, usage = json.loads(row["request_json"]), json.loads(row["usage_json"] or "{}")
         rows.append({"id": row["id"], "completed_at": row["finished_at"], "mode": request["mode"],
-                     "charged_cny": format(Decimal(-row["charged_cents"]) / 100, ".2f") if row["charged_cents"] is not None else None,
+                     "charged_cny": format(Decimal(-row["charged_cents"] - (row["refund_cents"] or 0)) / 100, ".2f")
+                                    if row["charged_cents"] is not None else None,
+                     "refund_cny": format(Decimal(row["refund_cents"]) / 100, ".2f") if row["refund_cents"] else None,
                      "succeeded": row["status"] == "succeeded", "duration_seconds": row["duration_seconds"],
                      "provider": row["provider_origin"], "actual_cost": amount(usage.get("actual_cost")),
                      "currency": usage.get("actual_cost_currency"), "actual_cost_cny": amount(usage.get("actual_cost_cny")),

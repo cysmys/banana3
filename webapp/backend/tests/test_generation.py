@@ -69,7 +69,8 @@ class FakeProvider:
         return [png()], {"actual_cost_cny": "0.25"}
 
 
-def test_internal_credit_lifecycle(generation_app, bootstrap_password):
+@pytest.mark.parametrize("individual", [True, False])
+def test_internal_credit_lifecycle(generation_app, bootstrap_password, individual):
     with TestClient(generation_app) as admin:
         ah = sign_in(admin, "admin", bootstrap_password)
         user = admin.post("/api/admin/users/auto", headers=ah).json()["user"]
@@ -77,7 +78,8 @@ def test_internal_credit_lifecycle(generation_app, bootstrap_password):
         issued = admin.post(f"/api/admin/users/{uid}/copy-password", headers=ah).json()["password"]
         with TestClient(generation_app) as client:
             store = generation_app.state.server_config
-            store.set_user_key(uid, "test-user-key")
+            if individual:
+                store.set_user_key(uid, "test-user-key")
             uh = sign_in(client, user["username"], issued)
             assert client.get("/api/quota").json()["cny"] == "20.00"
             assert client.get("/api/admin/users/" + uid + "/credits").status_code == 403
@@ -90,6 +92,7 @@ def test_internal_credit_lifecycle(generation_app, bootstrap_password):
             assert submit(client, uh, body).status_code == 402
             jobs, assets = generation_app.state.jobs, generation_app.state.assets
             job = jobs.claim()
+            assert store.for_job(job).api_key == ("test-user-key" if individual else store.defaults.api_key)
             run_claimed(job, jobs, assets, FakeProvider())
             run_claimed(job, jobs, assets, FakeProvider())
             assert client.get("/api/quota").json()["cny"] == "0.20"
@@ -108,6 +111,59 @@ def test_internal_credit_lifecycle(generation_app, bootstrap_password):
             from webapp.backend.records import usage_report
             report = usage_report(jobs.db, uid, 0, int(time.time()) + 60, 0, 50)
             assert next(r for r in report["items"] if r["id"] == job["id"])["charged_cny"] == "19.80"
+
+
+@pytest.mark.parametrize("status,code", [(401, "api_unauthorized"), (403, "api_forbidden"),
+                                         (429, "api_rate_limited")])
+def test_key_routing_and_no_fallback(generation_app, bootstrap_password, monkeypatch, status, code):
+    with TestClient(generation_app) as admin:
+        ah = sign_in(admin, "admin", bootstrap_password)
+        user = admin.post("/api/admin/users/auto", headers=ah).json()["user"]
+        uid = user["id"]
+        password = admin.post(f"/api/admin/users/{uid}/copy-password", headers=ah).json()["password"]
+        client = TestClient(generation_app)
+        uh = sign_in(client, user["username"], password)
+        jobs, store = generation_app.state.jobs, generation_app.state.server_config
+        body = {"mode": "text_to_image", "prompt": "test"}
+        private = secrets.token_urlsafe(32)
+        store.set_user_key(uid, private)
+        response = submit(client, uh, body)
+        assert response.status_code == 202
+        assert private not in response.text and store.defaults.api_key not in response.text
+        assert "_key_source" not in response.text
+        job = jobs.claim()
+        assert job["key_source"] == "individual"
+        calls = []
+
+        def unauthorized(request):
+            calls.append(request.headers["authorization"])
+            return httpx.Response(status)
+
+        client_type = httpx.Client
+        with monkeypatch.context() as m:
+            m.setattr(provider_module.httpx, "Client", lambda **kwargs: client_type(
+                transport=httpx.MockTransport(unauthorized), **kwargs))
+            run_claimed(job, jobs, generation_app.state.assets, ImageProvider(store.for_job(job)))
+        assert calls == ["Bearer " + private]
+        assert jobs.get(uid, job["id"])["error_code"] == code
+        assert client.get("/api/quota").json()["available_cny"] == "20.00"
+        assert submit(client, uh, body).status_code == 202
+        store.set_user_key(uid, None)
+        queued = jobs.claim()
+        assert not store.for_job(queued).configured
+        assert not store.for_job(dict(queued, key_source=None)).configured
+        jobs.fail(queued, "provider_unconfigured")
+        assert submit(client, uh, body).status_code == 202
+        new = jobs.claim()
+        assert store.for_job(new).api_key == store.defaults.api_key
+        store.set_user_key(uid, private)
+        assert not store.for_job(new).configured
+        jobs.fail(new, "provider_unconfigured")
+        with store.db.transaction() as conn:
+            conn.execute("UPDATE user_provider_keys SET encrypted_key='invalid' WHERE user_id=?", (uid,))
+        assert submit(client, uh, body).json()["error"]["code"] == "individual_key_invalid"
+        assert client.get("/api/quota").json()["available_cny"] == "20.00"
+        client.close()
 
 
 def test_assets_isolation_validation_and_csrf(generation_app, bootstrap_password):
@@ -268,10 +324,15 @@ def test_concurrency_limits(generation_app, bootstrap_password):
         headers = sign_in(client, "admin", bootstrap_password)
         jobs = generation_app.state.jobs
         order = [submit(client, headers, {"mode": "text_to_image", "prompt": str(i)}).json()["job"]["id"]
-                 for i in range(3)]
+                 for i in range(5)]
         first = jobs.claim()
         assert first["id"] == order[0]
         assert first and jobs.claim() is None  # One running job per user.
+        rejected = submit(client, headers, {"mode": "text_to_image", "prompt": "sixth"})
+        assert rejected.status_code == 429 and rejected.json()["error"]["code"] == "queue_full"
+        with jobs.db.connection() as conn:
+            assert conn.execute("SELECT deadline-started_at FROM generation_jobs WHERE id=?",
+                                (first["id"],)).fetchone()[0] == 180
         password = secrets.token_urlsafe(24)
         created = client.post("/api/admin/users", headers=headers, json={"username": "artist", "password": password})
         assert created.status_code == 201
@@ -285,6 +346,8 @@ def test_concurrency_limits(generation_app, bootstrap_password):
             other_headers = sign_in(other, "artist", password)
             assert other.get(f"/api/jobs/{first['id']}").status_code == 404
             assert submit(other, other_headers, {"mode": "text_to_image", "prompt": "other"}).status_code == 202
+            second = jobs.claim()
+            assert second["owner_id"] == user_id
             assert jobs.claim() is None
             run_claimed(first, jobs, generation_app.state.assets, FakeProvider())
             result = jobs.get(first["owner_id"], first["id"])["results"][0]
@@ -293,8 +356,6 @@ def test_concurrency_limits(generation_app, bootstrap_password):
                 current = jobs.claim()
                 assert current["id"] == expected and jobs.claim() is None
                 jobs.fail(current, "test_failure")
-            second = jobs.claim()
-            assert second["owner_id"] == user_id
             assert jobs.claim() is None
             assert client.patch(f"/api/admin/users/{user_id}", headers=headers, json={"enabled": False}).status_code == 200
             fake = FakeProvider()
@@ -304,6 +365,35 @@ def test_concurrency_limits(generation_app, bootstrap_password):
         finally:
             other.close()
         assert jobs.claim() is None
+
+
+def test_global_queue_boundaries(generation_app, bootstrap_password):
+    # Seed a snapshot at the limits without launching workers or issuing model requests.
+    with TestClient(generation_app) as client:
+        headers = sign_in(client, "admin", bootstrap_password)
+        jobs = generation_app.state.jobs
+        now = int(time.time())
+        with jobs.db.transaction() as conn:
+            for i in range(100):
+                uid = str(uuid4())
+                conn.execute("""INSERT INTO users(id,username,password_hash,role,created_at,password_changed_at)
+                    VALUES (?,?, '!', 'user', ?,?)""", (uid, f"queued{i}", now, now))
+                for slot in range(5 if i < 99 else 4):
+                    conn.execute("""INSERT INTO generation_jobs
+                        (id,owner_id,idempotency_key,fingerprint,request_json,status,created_at,deadline)
+                        VALUES (?,?,?,'fixture','{}',?,?,?)""",
+                        (str(uuid4()), uid, str(uuid4()), "queued" if slot else "running", now, now + 180))
+        body = {"mode": "text_to_image", "prompt": "boundary"}
+        accepted = submit(client, headers, body)
+        assert accepted.status_code == 202
+        assert submit(client, headers, body).status_code == 429
+        assert jobs.claim() is None
+        with jobs.db.transaction() as conn:
+            conn.execute("UPDATE generation_jobs SET status='failed' WHERE owner_id=? AND status='running'", (uid,))
+        # The newly available global slot can now be claimed.
+        assert jobs.claim() is not None
+        assert jobs.claim() is None
+        assert submit(client, headers, body).status_code == 202
 
 
 def test_annotations_and_analysis_jobs(generation_app, bootstrap_password):
@@ -666,12 +756,14 @@ def test_download_revalidates_redirect_and_pins_address(monkeypatch):
     assert hosts == ["public.example", "internal.example"]
 
 
-def test_supervisor_with_local_mock_server(tmp_path, bootstrap_password):
+@pytest.mark.parametrize("shared_user", [False, True])
+def test_supervisor_with_local_mock_server(tmp_path, bootstrap_password, shared_user):
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def do_POST(self):
+            assert self.headers["Authorization"] == "Bearer " + config.api_key
             calls.append(self.rfile.read(int(self.headers["Content-Length"])))
             payload = json.dumps({"choices": [{"message": {"images": [
                 {"b64_json": base64.b64encode(png()).decode()}]}}]}).encode()
@@ -691,6 +783,12 @@ def test_supervisor_with_local_mock_server(tmp_path, bootstrap_password):
                          generation_settings=config)
         with TestClient(app) as client:
             headers = sign_in(client, "admin", bootstrap_password)
+            if shared_user:
+                password = secrets.token_urlsafe(20)
+                assert client.post("/api/admin/users", headers=headers,
+                                   json={"username": "artist", "password": password}).status_code == 201
+                client.post("/api/auth/logout", headers=headers)
+                headers = sign_in(client, "artist", password)
             job_id = submit(client, headers, {"mode": "text_to_image", "prompt": "local mock"}).json()["job"]["id"]
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
@@ -700,6 +798,8 @@ def test_supervisor_with_local_mock_server(tmp_path, bootstrap_password):
                 time.sleep(0.2)
             assert job["status"] == "succeeded", job
             assert len(calls) == 1 and len(job["results"]) == 1
+            assert client.get("/api/quota").json()["cny"] == "19.60"
+            assert config.api_key not in json.dumps(job)
     finally:
         server.shutdown()
         server.server_close()

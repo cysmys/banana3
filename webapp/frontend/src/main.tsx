@@ -7,6 +7,7 @@ import { AdminServiceSettings } from './SettingsDialog'
 import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
+import { GenerationErrors } from './GenerationErrors'
 import { PromptSettings } from './CameraPromptSettings'
 import { HelpLinkSettings } from './HelpLink'
 import './styles.css'
@@ -128,7 +129,14 @@ function UserAdmin({ session }: { session: Session }) {
     void run(async () => {
       await apiRequest(`/admin/users/${id}/api-key`, { method: 'POST', csrf, body: { api_key: field(data, 'key') } })
       setKeyId(null)
-    }, '用户 API Key 已保存。')
+    }, '独立密钥已保存。')
+  }
+  function useSharedKey(user: User) {
+    if (!window.confirm(`确定清除 ${user.username} 的独立密钥？之后新任务使用平台共享密钥，尚未执行的独立密钥任务将停止。`)) return
+    void run(async () => {
+      await apiRequest(`/admin/users/${user.id}/api-key`, { method: 'POST', csrf, body: { api_key: null } })
+      setKeyId(null)
+    }, '已清除独立密钥。请确保平台共享密钥已配置。')
   }
   function toggle(user: User) {
     if (user.enabled && !window.confirm(`确定禁用账号 ${user.username}？`)) return
@@ -206,8 +214,9 @@ function UserAdmin({ session }: { session: Session }) {
                 onClick={() => void copyPassword(user)}>复制密码</button>
               <button className="secondary" disabled={busy} onClick={() => reset(user)}>重置密码</button>
             </>}
-            <button className="secondary" disabled={busy} onClick={() => setKeyId(keyId === user.id ? null : user.id)}>
-              API Key · {user.has_api_key ? '已配置' : '未配置'}</button>
+            {user.role === 'user' && <button className="secondary" disabled={busy} onClick={() => setKeyId(keyId === user.id ? null : user.id)}>
+              {user.provider_key_source === 'individual' ? '独立密钥' : '平台共享'}
+              {user.enabled && user.provider_configured === false && (user.has_api_key ? ' · 配置异常' : ' · 未配置')}</button>}
           </>}
           </div>
         </div>
@@ -218,8 +227,11 @@ function UserAdmin({ session }: { session: Session }) {
           <button type="button" className="secondary" onClick={() => setNoteId(null)}>取消</button>
         </form>}
         {keyId === user.id && <form className="reset-form" onSubmit={event => saveKey(event, user.id)}>
-          <label>用户 API Key<input name="key" type="password" required maxLength={1024} autoComplete="new-password" /></label>
-          <button disabled={busy}>保存密钥</button>
+          <label>独立 API Key<input name="key" type="password" required maxLength={1024} autoComplete="new-password"
+            placeholder="独立密钥失效时不会改用共享密钥" /></label>
+          <button disabled={busy}>保存独立密钥</button>
+          {user.has_api_key && <button type="button" disabled={busy} className="secondary"
+            onClick={() => useSharedKey(user)}>恢复平台共享</button>}
           <button type="button" className="secondary" onClick={() => setKeyId(null)}>取消</button>
         </form>}
       </div>)}
@@ -230,6 +242,7 @@ function UserAdmin({ session }: { session: Session }) {
 
 const adminSections = {
   users: '用户管理', spending: '用户用量统计', topups: '用户充值统计', provider: '服务配置', billing: '计费设置',
+  errors: '系统日志',
   promptStyles: '生成风格库', presetStyles: '转换风格库',
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
@@ -262,7 +275,8 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
           <section className="card" aria-label={adminSections[section]}>
             <h2>{adminSections[section]}</h2>
             {section === 'helpLink' && <HelpLinkSettings csrf={session.csrf_token} />}
-            {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} />}
+            {section === 'errors' && <GenerationErrors />}
+            {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} csrf={session.csrf_token} />}
             {(section === 'provider' || section === 'billing') &&
               <AdminServiceSettings key={section} session={session} section={section} />}
             {(section === 'promptStyles' || section === 'presetStyles') &&

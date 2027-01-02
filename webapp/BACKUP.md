@@ -1,8 +1,8 @@
 # 第一阶段 · 生产自动备份与恢复手册
 
-## 雨云测试站发布前备份
+## 雨云测试站每小时及发布前备份
 
-雨云仅在发布时执行独立备份，以下甲骨文定时器和仓库说明不适用于雨云。雨云 root 运行 `/opt/banana3/backup/run run`，随后运行 `/opt/banana3/backup/run drill`。包装脚本使用独立 Restic 口令文件 `/etc/banana3/backup.password`、本地目录 `/var/backups/banana3-rain`、R2 前缀 `banana3-backups/rain-test-v1` 和主机标识 `banana3-rain`。服务设置加密密钥在雨云自己的 service.env。两项密钥需分别异地安全保管，不能用甲骨文密钥代替。仅在新目录进行恢复，严禁再次初始化已有仓库。恢复命令使用本机包装脚本加 `restore --target r2 --snapshot 完整快照编号 --destination 全新绝对路径`。当前没有雨云定时清理任务。
+雨云的 banana3-rain-backup.timer 按北京时间每小时第 12 分钟触发 banana3-rain-backup.service，启用 Persistent 补跑。用 systemctl list-timers banana3-rain-backup.timer 和 run-source、run-local、run-r2 报告核对。服务允许 SQLite 在数据目录创建 WAL 和 SHM 辅助文件，数据库主文件与图片目录挂载为只读。发布前仍单独备份。以下甲骨文定时器和仓库说明不适用于雨云。雨云 root 运行 `/opt/banana3/backup/run run`，随后运行 `/opt/banana3/backup/run drill`。包装脚本使用独立 Restic 口令文件 `/etc/banana3/backup.password`、本地目录 `/var/backups/banana3-rain`、R2 前缀 `banana3-backups/rain-test-v1` 和主机标识 `banana3-rain`。服务设置加密密钥在雨云自己的 service.env。两项密钥需分别异地安全保管，不能用甲骨文密钥代替。仅在新目录进行恢复，严禁再次初始化已有仓库。恢复命令使用本机包装脚本加 `restore --target r2 --snapshot 完整快照编号 --destination 全新绝对路径`。当前没有雨云定时清理任务。
 
 ## 范围和边界
 
