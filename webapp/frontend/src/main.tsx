@@ -8,6 +8,7 @@ import { RecordsDialog } from './RecordsDialog'
 import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
 import { GenerationErrors } from './GenerationErrors'
+import { TaskLimits } from './TaskLimits'
 import { PromptSettings } from './CameraPromptSettings'
 import { HelpLinkSettings } from './HelpLink'
 import './styles.css'
@@ -242,7 +243,7 @@ function UserAdmin({ session }: { session: Session }) {
 
 const adminSections = {
   users: '用户管理', spending: '用户用量统计', topups: '用户充值统计', provider: '服务配置', billing: '计费设置',
-  errors: '系统日志',
+  limits: '并发设置', errors: '系统日志',
   promptStyles: '生成风格库', presetStyles: '转换风格库',
   cameraPrompt: '视角提示词',
   layoutPrompt: '立体布局提示词',
@@ -276,6 +277,7 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
             <h2>{adminSections[section]}</h2>
             {section === 'helpLink' && <HelpLinkSettings csrf={session.csrf_token} />}
             {section === 'errors' && <GenerationErrors />}
+            {section === 'limits' && <TaskLimits csrf={session.csrf_token} />}
             {(section === 'spending' || section === 'topups') && <Spending key={section} topups={section === 'topups'} csrf={session.csrf_token} />}
             {(section === 'provider' || section === 'billing') &&
               <AdminServiceSettings key={section} session={session} section={section} />}

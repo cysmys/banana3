@@ -367,6 +367,56 @@ def test_concurrency_limits(generation_app, bootstrap_password):
         assert jobs.claim() is None
 
 
+def test_admin_task_limits(generation_app, bootstrap_password):
+    path = "/api/admin/task-limits"
+    with TestClient(generation_app) as admin:
+        assert admin.get(path).status_code == 401
+        ah = sign_in(admin, "admin", bootstrap_password)
+        assert admin.get(path).json() == dict(global_concurrency=100, user_concurrency=1,
+                                              max_global_queue=500, max_user_queue=5)
+        limits = dict(global_concurrency=2, user_concurrency=2, max_global_queue=4, max_user_queue=3)
+        assert admin.patch(path, json=limits).status_code == 403
+        password = secrets.token_urlsafe(24)
+        admin.post("/api/admin/users", headers=ah, json={"username": "artist", "password": password}).raise_for_status()
+        other = TestClient(generation_app)
+        try:
+            uh = sign_in(other, "artist", password)
+            assert other.get(path).status_code == 403
+            assert other.patch(path, headers=uh, json=limits).status_code == 403
+            assert admin.patch(path, headers=ah, json=limits).json() == limits
+            for invalid in (dict(user_concurrency=0), dict(global_concurrency=101), dict(max_user_queue=True),
+                            dict(max_global_queue=501), dict(user_concurrency=3), dict(max_user_queue=1),
+                            dict(max_user_queue=5), dict(max_global_queue=2), dict(global_concurrency=1.5)):
+                assert admin.patch(path, headers=ah, json=limits | invalid).status_code == 422
+            assert admin.get(path).json() == limits
+            jobs = generation_app.state.jobs
+            body = dict(mode="text_to_image", prompt="test")
+            for _ in range(3):
+                submit(other, uh, body).raise_for_status()
+            first, second = jobs.claim(), jobs.claim()
+            assert first and second and jobs.claim() is None
+            assert submit(other, uh, body).status_code == 429
+            submit(admin, ah, body).raise_for_status()
+            assert submit(admin, ah, body).status_code == 429
+            assert jobs.claim() is None
+            lower = dict(global_concurrency=1, user_concurrency=1, max_global_queue=1, max_user_queue=1)
+            admin.patch(path, headers=ah, json=lower).raise_for_status()
+            assert other.get("/api/quota").json()["available_cny"] == "18.80"
+            assert jobs.get(first["owner_id"], first["id"])["status"] == "running"
+            jobs.fail(first, "worker_failed")
+            assert jobs.claim() is None
+            jobs.fail(second, "worker_failed")
+            third = jobs.claim()
+            assert third["owner_id"] == first["owner_id"] and jobs.claim() is None
+            admin.patch(path, headers=ah, json=limits).raise_for_status()
+            assert jobs.claim()["owner_id"] != first["owner_id"]
+        finally:
+            other.close()
+    with TestClient(generation_app) as restarted:
+        sign_in(restarted, "admin", bootstrap_password)
+        assert restarted.get(path).json() == limits
+
+
 def test_global_queue_boundaries(generation_app, bootstrap_password):
     # Seed a snapshot at the limits without launching workers or issuing model requests.
     with TestClient(generation_app) as client:

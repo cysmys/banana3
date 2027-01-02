@@ -14,7 +14,7 @@ from webapp.backend.analysis_settings import analysis_prompt
 from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
 from webapp.backend.errors import ServiceError
-from webapp.backend.generation_settings import GenerationSettings
+from webapp.backend.generation_settings import MAX_CONCURRENCY, GenerationSettings
 from webapp.backend.jobs import BoxAnnotation, GenerationBody, JobStore
 from webapp.backend.layout import layout_messages
 from webapp.backend.provider import ImageProvider, ProviderError
@@ -233,7 +233,8 @@ class Supervisor:
                             self._terminate(process)
                             del self.active[key]
                             self.jobs.fail(job, "job_timeout", timed_out=True)
-                    while len(self.active) < self.config.global_concurrency and not self.stop_event.is_set():
+                    # claim() enforces the live site and account limits inside its transaction.
+                    while len(self.active) < MAX_CONCURRENCY and not self.stop_event.is_set():
                         job = self.jobs.claim()
                         if not job:
                             break

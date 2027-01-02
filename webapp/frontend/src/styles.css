@@ -49,6 +49,9 @@ button.secondary { background: #202730; color: #d6e0ea; border-color: #394452; }
 .admin-content .card { padding: clamp(16px, 3vw, 32px); }
 .admin-content button, .admin-header button { min-height: 44px; }
 .admin-content form:not(.create-form):not(.reset-form) { max-width: 600px; }
+.task-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 14px; margin: 0; padding: 14px 16px 18px; min-width: 0; border: 1px solid #394452; border-radius: 12px; }
+.task-limits legend { color: #f4c64e; padding: 0 6px; font-weight: 600; }
+.task-limits small { grid-column: 1 / -1; color: #aab8c8; line-height: 1.6; }
 .analysis-preview { min-width: 0; border-top: 1px solid #303845; margin-top: 6px; padding-top: 16px; }
 .analysis-preview h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 15px; }
 .analysis-preview h3 small { border-radius: 5px; padding: 2px 7px; background: #29323e; color: #b7c5d6; font-weight: 400; }

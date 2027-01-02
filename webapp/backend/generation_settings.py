@@ -5,6 +5,27 @@ import ipaddress
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from pydantic import BaseModel, ConfigDict, Field
+
+
+MAX_CONCURRENCY = 100
+
+
+class TaskLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    global_concurrency: int = Field(ge=1, le=MAX_CONCURRENCY)
+    user_concurrency: int = Field(ge=1, le=MAX_CONCURRENCY)
+    max_global_queue: int = Field(ge=1, le=500)
+    max_user_queue: int = Field(ge=1, le=500)
+
+    @classmethod
+    def read(cls, conn, defaults):
+        row = conn.execute("""SELECT global_concurrency, user_concurrency, max_global_queue, max_user_queue
+                              FROM task_limits WHERE id=1""").fetchone()
+        if row:
+            return cls(**dict(row))
+        return cls(**{key: getattr(defaults, key) for key in cls.model_fields})
+
 
 def normalize_provider_url(value: str) -> str:
     base = value.strip().rstrip("/")
@@ -34,7 +55,7 @@ class GenerationSettings:
     model: str = "gemini-nano-banana-3"
     vision_model: str = ""
     enforce_public_dns: bool = False
-    global_concurrency: int = 100
+    global_concurrency: int = MAX_CONCURRENCY
     user_concurrency: int = 1
     timeout_seconds: int = 180
     max_upload_bytes: int = 20 * 1024 * 1024

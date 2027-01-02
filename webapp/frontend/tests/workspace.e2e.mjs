@@ -33,6 +33,7 @@ let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-ima
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
 let refunded = false
+let limits = { global_concurrency: 100, user_concurrency: 1, max_global_queue: 500, max_user_queue: 5 }
 const styleCatalogs = {
   prompt: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
   preset: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
@@ -52,6 +53,15 @@ const api = httpServer(async (req, res) => {
     return json(res, 200, { user: account, csrf_token: 'mock-csrf' }, { 'Set-Cookie': `mock_session=${account.role}; HttpOnly; Path=/` })
   }
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
+  if (path === '/api/admin/task-limits') {
+    assert.equal(role, 'admin')
+    if (req.method === 'PATCH') {
+      assert.equal(req.headers['x-csrf-token'], 'mock-csrf')
+      limits = JSON.parse(body)
+      assert.deepEqual(limits, { global_concurrency: 2, user_concurrency: 1, max_global_queue: 20, max_user_queue: 3 })
+    }
+    return json(res, 200, limits)
+  }
   if (path === '/api/admin/generation-errors') {
     assert.equal(role, 'admin')
     return json(res, 200, { types: { api_rate_limited: '请求受限' }, more: false,
@@ -306,6 +316,21 @@ try {
   await adminPage.getByLabel('新用户初始额度（元）').fill('12.50')
   await adminPage.getByRole('button', { name: '保存初始额度' }).click()
   await adminPage.getByText(/当前初始额度 ¥12.50/).waitFor()
+  const openLimits = adminPage.getByRole('button', { name: '并发设置', exact: true })
+  await openLimits.click()
+  await adminPage.getByLabel('总体并发数').fill('2')
+  await adminPage.getByLabel('个人并发数').fill('3')
+  await adminPage.getByRole('button', { name: '保存并发设置' }).click()
+  await adminPage.getByText('个人上限不能超过对应的总体上限。').waitFor()
+  await adminPage.getByLabel('个人并发数').fill('1')
+  await adminPage.getByLabel('总体任务数').fill('20')
+  await adminPage.getByLabel('个人任务数').fill('3')
+  await adminPage.getByRole('button', { name: '保存并发设置' }).click()
+  await adminPage.getByText('并发设置已生效。').waitFor()
+  assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await adminPage.getByRole('button', { name: '用户管理', exact: true }).click()
+  await openLimits.click()
+  assert.equal(await adminPage.getByLabel('总体并发数').inputValue(), '2')
   await adminPage.getByRole('button', { name: '系统日志' }).click()
   await adminPage.getByText(/HTTP 429/).click()
   await adminPage.getByText('mock-failed-id').waitFor()

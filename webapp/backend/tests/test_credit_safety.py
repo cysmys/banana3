@@ -156,7 +156,7 @@ def test_settlement_rollback_and_missing_reservation(account, monkeypatch):
 def test_previous_schema_upgrade_preserves_wallet(tmp_path, bootstrap_password, monkeypatch):
     db = database.Database(tmp_path / "accounts.sqlite3")
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:-2])
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:25])
         db.migrate()
     AuthService(db, 3600).initialize_admin(bootstrap_password)
     with db.connection() as conn:

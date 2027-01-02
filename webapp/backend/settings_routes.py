@@ -16,6 +16,7 @@ from webapp.backend.layout import layout_prompt
 from webapp.backend.errors import ServiceError
 from webapp.backend import credits
 from webapp.backend.generation_errors import error_report
+from webapp.backend.generation_settings import TaskLimits
 
 router = APIRouter(prefix="/api")
 DEFAULT_MANUAL_URL = "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
@@ -24,6 +25,29 @@ DEFAULT_MANUAL_URL = "https://my.feishu.cn/wiki/Uzrkwfe7Bi8JHWkur8GcACESnfh"
 class HelpLinkBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: HttpUrl
+
+
+@router.get("/admin/task-limits")
+def task_limits(request: Request, actor: SessionUser = Depends(admin_session)):
+    jobs = request.app.state.jobs
+    with jobs.db.connection() as conn:
+        return TaskLimits.read(conn, jobs.settings)
+
+
+@router.patch("/admin/task-limits")
+def update_task_limits(request: Request, body: TaskLimits, actor: SessionUser = Depends(admin_mutation)):
+    if body.user_concurrency > body.global_concurrency or body.max_user_queue > body.max_global_queue:
+        raise ServiceError(422, "invalid_limits", "个人上限不能超过对应的总体上限")
+    if body.global_concurrency > body.max_global_queue or body.user_concurrency > body.max_user_queue:
+        raise ServiceError(422, "invalid_limits", "并发数不能超过对应的任务数")
+    with request.app.state.jobs.db.transaction() as conn:
+        conn.execute("""INSERT INTO task_limits
+            (id,global_concurrency,user_concurrency,max_global_queue,max_user_queue)
+            VALUES (1,:global_concurrency,:user_concurrency,:max_global_queue,:max_user_queue)
+            ON CONFLICT(id) DO UPDATE SET global_concurrency=excluded.global_concurrency,
+                user_concurrency=excluded.user_concurrency, max_global_queue=excluded.max_global_queue,
+                max_user_queue=excluded.max_user_queue""", body.model_dump())
+    return body
 
 
 @router.get("/admin/generation-errors")

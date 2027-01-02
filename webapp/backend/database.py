@@ -226,6 +226,15 @@ MIGRATIONS = (
         """CREATE INDEX generation_errors_time ON generation_jobs(finished_at DESC,id DESC)
            WHERE status IN ('failed','timed_out')""",
     ),
+    (
+        """CREATE TABLE task_limits (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            global_concurrency INTEGER NOT NULL CHECK(global_concurrency BETWEEN 1 AND 100),
+            user_concurrency INTEGER NOT NULL CHECK(user_concurrency BETWEEN 1 AND global_concurrency),
+            max_global_queue INTEGER NOT NULL CHECK(max_global_queue BETWEEN global_concurrency AND 500),
+            max_user_queue INTEGER NOT NULL CHECK(max_user_queue BETWEEN user_concurrency AND max_global_queue)
+        )""",
+    ),
 )
 
 

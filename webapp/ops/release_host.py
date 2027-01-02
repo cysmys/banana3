@@ -18,8 +18,8 @@ from contextlib import closing
 
 SCHEMA_MODULE = "webapp/backend/database.py"
 REVIEWED_UPGRADE = (
-    "fb6471169a9226fed240c19e9601a7f084949634dc15c3f5b0570ea5fba8bec8",
     "df3c1bdbc654ccb5ed32629ac5ef1452f06287c33e6620ede9d3ce5189ea0af6",
+    "133b843c06c81bb855b5cf30b162d55e156203be310755feb89ce9dff3ef3a87",
 )
 
 
@@ -42,7 +42,7 @@ def rehearse_upgrade(app, stage, data):
         return
     require(pair == REVIEWED_UPGRADE, "Unreviewed schema change")
     schema = runpy.run_path(str(stage / SCHEMA_MODULE))
-    require(len(schema["MIGRATIONS"]) == 27, "Unexpected schema target")
+    require(len(schema["MIGRATIONS"]) == 28, "Unexpected schema target")
     with tempfile.TemporaryDirectory(dir=stage) as tmp:
         copy = Path(tmp) / "accounts.sqlite3"
         with closing(sqlite3.connect((data / copy.name).as_uri() + "?mode=ro", uri=True)) as src:
@@ -56,10 +56,10 @@ def rehearse_upgrade(app, stage, data):
                 return [db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] for table in
                         ("users", "assets", "generation_jobs", "credit_ledger", "credit_wallets",
                          "job_credit", "user_provider_keys", "server_provider_config")]
-        before = inventory(25)
+        before = inventory(27)
         schema["Database"](copy).migrate()
-        require(before == inventory(27), "Rehearsal inventory mismatch")
-        print("verified migration on isolated copy 25 -> 27", before, flush=True)
+        require(before == inventory(28), "Rehearsal inventory mismatch")
+        print("verified migration on isolated copy 27 -> 28", before, flush=True)
 
 
 def counts(data):

@@ -14,7 +14,7 @@ from webapp.backend.assets import AssetStore
 from webapp.backend.database import Database
 from webapp.backend.room import room_camera
 from webapp.backend.errors import ServiceError
-from webapp.backend.generation_settings import GenerationSettings
+from webapp.backend.generation_settings import GenerationSettings, TaskLimits
 from webapp.backend import credits
 from webapp.backend.generation_errors import safe_identifier
 from app.core.usage_log import provider_origin
@@ -195,7 +195,8 @@ class JobStore:
                 user_count = conn.execute("""SELECT COUNT(*) FROM generation_jobs
                     WHERE owner_id=? AND status IN ('queued','running')""", (owner,)).fetchone()[0]
                 total = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status IN ('queued','running')").fetchone()[0]
-                if user_count >= self.settings.max_user_queue or total >= self.settings.max_global_queue:
+                limits = TaskLimits.read(conn, self.settings)
+                if user_count >= limits.max_user_queue or total >= limits.max_global_queue:
                     raise ServiceError(429, "queue_full", "任务队列已满，请稍后提交")
                 job_id = str(uuid4())
                 # Server-only routing metadata is not part of the client's idempotency fingerprint.
@@ -248,11 +249,12 @@ class JobStore:
             conn.execute("""UPDATE generation_jobs SET status='timed_out', finished_at=?, error_code='job_timeout'
                 WHERE status='running' AND deadline<=?""", (now, now))
             count = conn.execute("SELECT COUNT(*) FROM generation_jobs WHERE status='running'").fetchone()[0]
-            if count >= self.settings.global_concurrency:
+            limits = TaskLimits.read(conn, self.settings)
+            if count >= limits.global_concurrency:
                 return None
             row = conn.execute("""SELECT q.* FROM generation_jobs q WHERE q.status='queued'
                 AND (SELECT COUNT(*) FROM generation_jobs r WHERE r.status='running' AND r.owner_id=q.owner_id) < ?
-                ORDER BY q.created_at, q.rowid LIMIT 1""", (self.settings.user_concurrency,)).fetchone()
+                ORDER BY q.created_at, q.rowid LIMIT 1""", (limits.user_concurrency,)).fetchone()
             if not row:
                 return None
             token = secrets.token_hex(32)
