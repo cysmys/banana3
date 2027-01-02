@@ -193,6 +193,8 @@ def hide_failed_job(job_id: UUID, request: Request, actor: SessionUser = Depends
 @router.get("/jobs")
 def list_jobs(request: Request, limit: int = Query(30, ge=1, le=100), active: bool = False,
               actor: SessionUser = Depends(current_session)):
+    if active and request.headers.get("x-workbench-active") == "1" and actor.user["role"] == "user":
+        request.app.state.monitor.touch(actor.token_hash)
     jobs = request.app.state.jobs
     with jobs.db.connection() as conn:
         ids = [row["id"] for row in conn.execute("""SELECT id FROM generation_jobs

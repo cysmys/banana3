@@ -367,6 +367,73 @@ def test_concurrency_limits(generation_app, bootstrap_password):
         assert jobs.claim() is None
 
 
+def test_monitor(generation_app, bootstrap_password):
+    path = "/api/admin/monitor"
+    with TestClient(generation_app) as admin:
+        assert admin.get(path).status_code == 401
+        ah = sign_in(admin, "admin", bootstrap_password)
+        assert admin.get(path).json()["logged"] == 0
+        admin.post("/api/admin/users", headers=ah,
+                   json={"username": "viewer", "password": bootstrap_password}).raise_for_status()
+        monitor = generation_app.state.monitor
+        with httpx.Client(transport=admin._transport, base_url="http://testserver") as user:
+            sign_in(user, "viewer", bootstrap_password)
+            uh = sign_in(user, "viewer", bootstrap_password)
+            assert user.get(path+"?users=true").status_code == 403
+            assert "users" not in admin.get(path).json()
+            submit(user, uh, {"mode": "text_to_image", "prompt": "secret draft"}).raise_for_status()
+            job = generation_app.state.jobs.claim()
+            submit(user, uh, {"mode": "text_to_image", "prompt": "secret draft"}).raise_for_status()
+            res = admin.get(path+"?users=true")
+            assert "secret draft" not in res.text and "token" not in res.text
+            data = res.json()
+            assert data["logged"] == data["online"] == 1
+            assert data["running"] == data["queued"] == 1 and len(data["tasks"]) == 2
+            row, = data["users"]
+            assert row["running"] == row["queued"] == 1 and row["username"] == "viewer"
+            assert monitor.snapshot(row["login"]+61)["away"] == 1
+            assert monitor.snapshot(row["login"]+301, True, True)["users"][0]["state"] == "offline"
+            user.get("/api/jobs?active=true")
+            assert not monitor.seen
+            user.get("/api/jobs?active=true", headers={"X-Workbench-Active":"1"})
+            assert len(monitor.seen) == 1
+            user.post("/api/auth/logout", headers=uh).raise_for_status()
+            assert admin.get(path).json()["logged"] == 1
+            generation_app.state.jobs.fail(job, "worker_failed")
+            assert admin.get(path).json()["running"] == 0
+            with generation_app.state.jobs.db.transaction() as conn:
+                conn.execute("UPDATE users SET enabled=0 WHERE username='viewer'")
+            data = admin.get(path).json()
+            assert not data["logged"] and data["queued"] == 1
+    assert not monitor.thread.is_alive()
+
+
+def test_linux_counters(tmp_path):
+    from webapp.backend.monitor import linux_totals
+    (tmp_path / "stat").write_text("cpu  10 5 20 50 7 2 3 3 5 2\ncpu0 1 2 3 4 5 6 7 8\n")
+    (tmp_path / "meminfo").write_text("MemTotal: 4000 kB\nMemFree: 50 kB\nMemAvailable: 1600 kB\n")
+    assert linux_totals(tmp_path) == (100, 57, 4000*1024, 1600*1024)
+
+
+def test_monitor_metrics(generation_app, bootstrap_password, monkeypatch):
+    from webapp.backend import monitor
+    with TestClient(generation_app) as admin:
+        sign_in(admin, "admin", bootstrap_password)
+        generation_app.state.monitor.stop()
+        m = monitor.Monitor(generation_app.state.jobs)
+        samples = iter([(100, 30, 1000, 600), (200, 55, 1000, 400)])
+        monkeypatch.setattr(monitor, "system_totals", lambda: next(samples))
+        m.tick()
+        assert m.resources["cpu"] is None
+        m.tick()
+        assert m.resources["cpu"] == 75 and m.resources["memory"]["percent"] == 60
+        def unavailable():
+            raise OSError()
+        monkeypatch.setattr(monitor, "system_totals", unavailable)
+        m.tick()
+        assert m.history[-1]["cpu"] is None and m.history[-1]["memory"] is None
+
+
 def test_admin_task_limits(generation_app, bootstrap_password):
     path = "/api/admin/task-limits"
     with TestClient(generation_app) as admin:

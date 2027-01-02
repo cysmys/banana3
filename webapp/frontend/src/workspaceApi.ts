@@ -75,7 +75,7 @@ export const uploadAsset = async (file: File, kind: 'upload' | 'mask', csrf: str
   (await apiRequest<{ asset: Asset }>(`/assets?kind=${kind}`, { method: 'POST', file, csrf })).asset
 export const submitJob = async (body: JobInput, csrf: string, idempotencyKey: string) =>
   (await apiRequest<{ job: Job }>('/jobs', { method: 'POST', body, csrf, idempotencyKey })).job
-export const getJobs = async (active = false) =>
-  (await apiRequest<{ jobs: Job[] }>(`/jobs?limit=${active ? 100 : 40}&active=${active}`, { authenticated: true })).jobs
+export const getJobs = async (active = false, activity = false) =>
+  (await apiRequest<{ jobs: Job[] }>(`/jobs?limit=${active ? 100 : 40}&active=${active}`, { authenticated: true, activity })).jobs
 export const lookupJob = async (key: string) =>
   (await apiRequest<{ job: Job }>(`/job-requests/${encodeURIComponent(key)}`, { authenticated: true })).job

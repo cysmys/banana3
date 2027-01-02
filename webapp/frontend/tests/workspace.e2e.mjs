@@ -33,6 +33,7 @@ let providerConfig = { base_url: 'https://provider.invalid/v1', model: 'mock-ima
   has_key: true, key_source: 'stored', can_store_key: true }
 let submitted = 0, uncertain = false
 let refunded = false
+let monitorUnavailable = false
 let limits = { global_concurrency: 100, user_concurrency: 1, max_global_queue: 500, max_user_queue: 5 }
 const styleCatalogs = {
   prompt: [{ index: 0, name: '测试风格', category: '测试', prompt: '测试风格提示', has_preview: false }],
@@ -53,6 +54,18 @@ const api = httpServer(async (req, res) => {
     return json(res, 200, { user: account, csrf_token: 'mock-csrf' }, { 'Set-Cookie': `mock_session=${account.role}; HttpOnly; Path=/` })
   }
   const role = req.headers.cookie?.match(/mock_session=(admin|user)/)?.[1]
+  if (path === '/api/admin/monitor') {
+    assert.equal(role, 'admin')
+    if (monitorUnavailable) return json(res,503,{})
+    const at = Math.floor(Date.now()/1000)
+    const sample = {at, online:1, running:1, queued:1, cpu:32, memory:48}
+    const account = {username:'user001',note:'测试设计师',login:at-120,last:at-3,state:'online',running:1,queued:1}
+    return json(res,200,{ ...sample, logged:1, away:0, limits, resources:{at,cpu:32,cores:2,memory:null,disk:null},
+      tasks:[{id:'a', username:'user001',note:account.note,operation:'图片编辑',since:at-43,status:'running'},
+        {id:'b', username:'user001',note:'',operation:'智能分析',since:at-8,status:'queued'}],
+      users:url.searchParams.get('users')==='true'?[account]:undefined,
+      history:[{...sample,at:at-5,cpu:30}, sample] })
+  }
   if (path === '/api/admin/task-limits') {
     assert.equal(role, 'admin')
     if (req.method === 'PATCH') {
@@ -297,6 +310,36 @@ try {
   await adminPage.getByLabel('密码').fill('test-only-password')
   await adminPage.getByRole('button', { name: '登录', exact: true }).click()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByRole('heading', {name:'运行监控'}).waitFor()
+  const interval = adminPage.getByLabel('刷新间隔')
+  assert.equal(await interval.inputValue(),'10')
+  await adminPage.getByText('32%',{exact:true}).waitFor()
+  assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await adminPage.getByRole('button',{name:/在线用户/}).click()
+  const people = adminPage.getByRole('dialog',{name:'登录用户'})
+  await people.getByText('测试设计师').waitFor()
+  await people.getByLabel('搜索登录用户').fill('missing')
+  await people.getByText('没有符合条件的账号').waitFor()
+  await people.getByRole('button',{name:'关闭'}).click()
+  await interval.selectOption('custom')
+  await adminPage.getByLabel('自定义秒数').fill('2')
+  const apply = adminPage.getByRole('button',{name:'应用',exact:true})
+  assert.ok(await apply.isDisabled())
+  await adminPage.getByLabel('自定义秒数').fill('4')
+  const isOverview = r => r.url().endsWith('/api/admin/monitor')
+  await Promise.all([adminPage.waitForResponse(isOverview),apply.click()])
+  await adminPage.getByText('当前 4 秒').waitFor()
+  const monitorButton = adminPage.getByRole('button',{name:'立即刷新'})
+  const startRefresh = Date.now()
+  await adminPage.waitForResponse(isOverview, {timeout:8000})
+  assert.ok(Date.now()-startRefresh >= 3000)
+  monitorUnavailable = true
+  await monitorButton.click()
+  await adminPage.getByText(/刷新失败。保留/).waitFor()
+  await adminPage.getByText('32%',{exact:true}).waitFor()
+  monitorUnavailable = false
+  await adminPage.getByRole('button', { name: '用户管理', exact: true }).click()
+  const afterMonitor = adminRequests.filter(p=>p==='/api/admin/monitor').length
   await adminPage.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
       write: async items => { window.copied = await (await items[0].getType('text/plain')).text() },
@@ -439,9 +482,18 @@ try {
   await navigation.getByRole('button', { name: '桌面数据导入' }).click()
   await adminPage.getByRole('button', { name: '检查并预览' }).click()
   await adminPage.getByText('可导入图片 1 条，日志 2 条。').waitFor()
+  assert.equal(adminRequests.filter(p=>p==='/api/admin/monitor').length, afterMonitor)
   assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   await adminPage.reload()
   await adminPage.getByRole('heading', { name: '管理后台' }).waitFor()
+  await adminPage.getByText('当前 4 秒').waitFor()
+  await interval.selectOption('0')
+  await adminPage.setViewportSize({width:1440,height:900})
+  await adminPage.getByText('32%',{exact:true}).waitFor()
+  await adminPage.getByLabel('趋势时间').selectOption('60')
+  assert.equal(await adminPage.locator('.mon-plot path').count(),5)
+  assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await adminPage.setViewportSize({width:390,height:740})
   assert.equal(await adminPage.locator('.canvas-stage, .generate').count(), 0)
   assert.equal(adminRequests.includes('/api/jobs'), false)
   await adminPage.getByRole('button', {name:'图文帮助'}).click()

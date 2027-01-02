@@ -9,6 +9,7 @@ import { StyleAdmin } from './StyleAdmin'
 import { Spending } from './Spending'
 import { GenerationErrors } from './GenerationErrors'
 import { TaskLimits } from './TaskLimits'
+import { AdminMonitor } from './AdminMonitor'
 import { PromptSettings } from './CameraPromptSettings'
 import { HelpLinkSettings } from './HelpLink'
 import './styles.css'
@@ -242,6 +243,7 @@ function UserAdmin({ session }: { session: Session }) {
 }
 
 const adminSections = {
+  monitor: '运行监控',
   users: '用户管理', spending: '用户用量统计', topups: '用户充值统计', provider: '服务配置', billing: '计费设置',
   limits: '并发设置', errors: '系统日志',
   promptStyles: '生成风格库', presetStyles: '转换风格库',
@@ -256,7 +258,7 @@ type AdminSection = keyof typeof adminSections
 function AdminDashboard({ session, onChange, onLogout, error }: {
   session: Session; onChange: (session: Session) => void; onLogout: () => void; error: string
 }) {
-  const [section, setSection] = useState<AdminSection>('users')
+  const [section, setSection] = useState<AdminSection>('monitor')
   return <main className="admin-shell">
     <header className="admin-header">
       <h1><span className="mark" aria-hidden="true">✦</span> 管理后台</h1>
@@ -271,7 +273,8 @@ function AdminDashboard({ session, onChange, onLogout, error }: {
       </nav>
       <div className="admin-content">
         {error && <p className="error" role="alert">{error}</p>}
-        {section === 'users' ? <UserAdmin session={session} /> :
+        {section === 'monitor' ? <AdminMonitor /> :
+          section === 'users' ? <UserAdmin session={session} /> :
           section === 'password' ? <PasswordForm session={session} onChange={onChange} /> :
           <section className="card" aria-label={adminSections[section]}>
             <h2>{adminSections[section]}</h2>

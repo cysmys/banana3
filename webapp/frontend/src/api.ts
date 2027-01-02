@@ -35,12 +35,13 @@ export class ApiError extends Error {
 export async function apiRequest<T>(
   path: string,
   options: { method?: 'GET' | 'POST' | 'PATCH'; body?: unknown; file?: Blob; csrf?: string;
-    idempotencyKey?: string; authenticated?: boolean; signal?: AbortSignal } = {},
+    idempotencyKey?: string; authenticated?: boolean; signal?: AbortSignal; activity?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {}
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options.file) headers['Content-Type'] = options.file.type
   if (options.csrf) headers['X-CSRF-Token'] = options.csrf
+  if (options.activity) headers['X-Workbench-Active'] = '1'
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
   let response: Response
   try {

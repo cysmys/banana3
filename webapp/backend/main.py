@@ -32,6 +32,7 @@ from webapp.backend.settings_routes import router as settings_router
 from webapp.backend.settings import PROJECT_ROOT, WebSettings
 from webapp.backend.style_library import router as style_router
 from webapp.backend.worker import Supervisor
+from webapp.backend.monitor import Monitor, router as monitor_router
 
 API_VERSION = "0.2.0"
 logger = logging.getLogger(__name__)
@@ -75,6 +76,8 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         jobs.expire()
         application.state.assets = assets
         application.state.jobs = jobs
+        monitor = Monitor(jobs)
+        application.state.monitor = monitor
         supervisor = Supervisor(settings, current_config, jobs,
                                 config_source=server_config.for_job) if start_worker else None
         r2_worker = R2CopyWorker(assets, r2) if r2 and start_worker else None
@@ -83,8 +86,10 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         if r2_worker:
             r2_worker.start()
         try:
+            monitor.thread.start()
             yield
         finally:
+            monitor.stop()
             if r2_worker:
                 r2_worker.stop()
             if supervisor:
@@ -161,6 +166,7 @@ def create_app(settings: WebSettings | None = None, frontend_dir: Path | None = 
         return {"status": "ok", "service": "ai-workbench", "version": API_VERSION}
 
     application.include_router(auth_router)
+    application.include_router(monitor_router)
     application.include_router(generation_router)
     application.include_router(records_router)
     application.include_router(settings_router)

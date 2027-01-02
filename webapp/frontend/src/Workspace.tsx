@@ -338,12 +338,18 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
   useEffect(() => {
     mounted.current = true
     let stopped = false, fetching = false
+    let interacted = !document.hidden
+    const activity = () => { interacted = !document.hidden }
+    const events = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'focus', 'visibilitychange']
+    events.forEach(name => window.addEventListener(name, activity, { passive: true }))
     async function refresh() {
       if (fetching) return
       fetching = true
       const version = pollVersion.current
       try {
-        const [recent, active] = await Promise.all([getJobs(), getJobs(true)])
+        const activeNow = interacted && !document.hidden
+        interacted = false
+        const [recent, active] = await Promise.all([getJobs(), getJobs(true, activeNow)])
         if (stopped || version !== pollVersion.current) return
         const combined = [...active, ...recent.filter(job => !active.some(item => item.id === job.id))]
           .sort((a, b) => b.created_at - a.created_at)
@@ -362,6 +368,7 @@ export function Workspace({ session, onPanel, onLogout }: Props) {
     return () => {
       stopped = true; mounted.current = false
       window.clearInterval(timer); window.removeEventListener('focus', focus)
+      events.forEach(name => window.removeEventListener(name, activity))
     }
   }, [userId, checkPending, observeJobs])
 
